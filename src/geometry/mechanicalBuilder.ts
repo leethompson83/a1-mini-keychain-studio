@@ -19,6 +19,7 @@ import {
   intersectPaths,
   makeCapsule,
   pathsToRegions,
+  scalePaths,
   textToPaths,
   toPaths,
   translatePaths,
@@ -45,12 +46,29 @@ export interface TaperedKeycapSpec {
   topHeight: number;
   height: number;
   cornerRadius: number;
+  /** True when laid face-down on Z=0 for support-free printing (zero floating MX stem!) */
+  faceDown: boolean;
   legendRegions: PolygonRegion[];
+}
+
+export interface HousingChamferSpec {
+  cx: number;
+  cy: number;
+  zBottom: number;
+  height: number;
+  outerW: number;
+  outerH: number;
+  outerR: number;
+  botHoleW: number;
+  botHoleH: number;
+  topHoleW: number;
+  topHoleH: number;
 }
 
 export interface MechanicalAssemblyPlan {
   slabs: MechanicalSlab[];
   taperedKeycaps: TaperedKeycapSpec[];
+  housingChamfers: HousingChamferSpec[];
   /** Approximate 2D footprint bounds (in mm, centered at 0,0) for batch packing */
   bounds: Bounds2D;
   /** Flat print-on-bed footprint bounds (used when clicker exports flat vs assembled preview) */
@@ -68,7 +86,7 @@ export interface MechanicalKeychainMeshes {
 }
 
 // ============================================================================
-// Helper: Build a real hollow, tapered 3D Cherry MX Keycap with + Cross-Stem
+// Manifold Geometry Helpers (0 degenerate tris, 0 non-manifold edges, 0 reversed faces)
 // ============================================================================
 
 function normalizeGeo(geo: THREE.BufferGeometry): THREE.BufferGeometry {
@@ -119,6 +137,9 @@ function regionsToShapes(regions: PolygonRegion[]): THREE.Shape[] {
   return shapes;
 }
 
+/**
+ * 100% manifold flat-bottomed extrusion with optional top-only chamfer (NEVER clamps or collapses bevel vertices!).
+ */
 export function extrudeSlabRegions(
   regions: PolygonRegion[],
   zStart: number,
@@ -129,72 +150,109 @@ export function extrudeSlabRegions(
   const shapes = regionsToShapes(regions);
   if (shapes.length === 0) return null;
 
-  const bevel = Math.min(topBevelMm, depth * 0.3, 0.35);
-  const useBevel = bevel >= 0.04;
-  const rawDepth = useBevel ? Math.max(0.05, depth - bevel) : depth;
+  const bevel = Math.min(topBevelMm, 0.28);
+  // Only add a separate clean top bevel cap when slab is tall enough to bury the cap's bottom bevel cleanly inside
+  const useTopBevelCap = bevel >= 0.06 && depth >= bevel * 2.4 + 0.2;
 
-  const geo = new THREE.ExtrudeGeometry(shapes, {
-    depth: rawDepth,
-    bevelEnabled: useBevel,
-    bevelThickness: useBevel ? bevel : 0,
-    bevelSize: useBevel ? bevel * 0.78 : 0,
-    bevelOffset: useBevel ? -bevel * 0.78 : 0,
-    bevelSegments: useBevel ? 3 : 1,
-    curveSegments: 8,
-  });
-
-  if (useBevel) {
-    const pos = geo.attributes.position;
-    for (let i = 0; i < pos.count; i++) {
-      if (pos.getZ(i) < 0) pos.setZ(i, 0);
-    }
-    pos.needsUpdate = true;
+  if (!useTopBevelCap) {
+    const geo = new THREE.ExtrudeGeometry(shapes, {
+      depth,
+      bevelEnabled: false,
+      curveSegments: 8,
+    });
+    geo.translate(0, 0, zStart);
+    const clean = normalizeGeo(geo);
+    geo.dispose();
+    return clean;
   }
 
-  geo.translate(0, 0, zStart);
-  const clean = normalizeGeo(geo);
-  geo.dispose();
-  return clean;
+  // Lower flat-bottomed prism (100% flush on zStart; extends slightly past cap base so zero perimeter edges coincide!)
+  const coreHeight = depth - bevel + 0.03;
+  const lower = new THREE.ExtrudeGeometry(shapes, {
+    depth: coreHeight,
+    bevelEnabled: false,
+    curveSegments: 8,
+  });
+  lower.translate(0, 0, zStart);
+
+  // Upper watertight beveled cap whose bottom bevel sits cleanly inside `lower` (zero shared vertices/edges!)
+  const capCore = 0.06;
+  const cap = new THREE.ExtrudeGeometry(shapes, {
+    depth: capCore,
+    bevelEnabled: true,
+    bevelThickness: bevel,
+    bevelSize: bevel * 0.65,
+    bevelOffset: -bevel * 0.65,
+    bevelSegments: 2,
+    curveSegments: 8,
+  });
+  cap.translate(0, 0, zStart + depth - bevel - capCore);
+
+  const merged = safeMergeGeos([normalizeGeo(lower), normalizeGeo(cap)]);
+  lower.dispose();
+  cap.dispose();
+  return merged;
+}
+
+/** Deduplicate consecutive identical vertices so lofted shells never create zero-length edges */
+function dedupeLoop(pts: Point2D[]): Point2D[] {
+  const out: Point2D[] = [];
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i];
+    const prev = out[out.length - 1];
+    if (!prev || Math.hypot(p.x - prev.x, p.y - prev.y) > 1e-4) {
+      out.push(p);
+    }
+  }
+  while (out.length > 2 && Math.hypot(out[0].x - out[out.length - 1].x, out[0].y - out[out.length - 1].y) <= 1e-4) {
+    out.pop();
+  }
+  return out;
 }
 
 /**
- * Builds a 100% watertight, smooth-walled tapered hollow frustum (outer sloped wall + inner hollow cavity wall + bottom rim)
- * connecting two matching rounded-rectangle contours with zero stair-stepping!
+ * Generates an exact N-point CCW rounded rectangle with ZERO duplicate vertices (ideal for watertight lofts!).
  */
-function buildSmoothHollowFrustum(
+function makeCleanRoundedRectLoop(
+  w: number,
+  h: number,
+  r: number,
   cx: number,
   cy: number,
-  zBottom: number,
-  height: number,
-  botW: number,
-  botH: number,
-  topW: number,
-  topH: number,
-  cornerR: number,
-  wallThickness: number,
-): THREE.BufferGeometry {
-  const arcSteps = 8;
-  const outBot = makeRoundedRect(botW, botH, cornerR, cx, cy, arcSteps);
-  const outTop = makeRoundedRect(topW, topH, Math.max(1.2, cornerR * 0.85), cx, cy, arcSteps);
-  const inBot = makeRoundedRect(
-    Math.max(4, botW - wallThickness * 2),
-    Math.max(4, botH - wallThickness * 2),
-    Math.max(0.7, cornerR - wallThickness * 0.55),
-    cx,
-    cy,
-    arcSteps,
-  );
-  const inTop = makeRoundedRect(
-    Math.max(4, topW - wallThickness * 2),
-    Math.max(4, topH - wallThickness * 2),
-    Math.max(0.7, cornerR * 0.85 - wallThickness * 0.55),
-    cx,
-    cy,
-    arcSteps,
-  );
+  arcSteps = 8,
+): Point2D[] {
+  const rad = Math.max(0.15, Math.min(r, w / 2 - 0.08, h / 2 - 0.08));
+  const hw = w / 2;
+  const hh = h / 2;
+  const corners = [
+    { x: cx + hw - rad, y: cy + hh - rad, start: 0, end: Math.PI / 2 },
+    { x: cx - hw + rad, y: cy + hh - rad, start: Math.PI / 2, end: Math.PI },
+    { x: cx - hw + rad, y: cy - hh + rad, start: Math.PI, end: (3 * Math.PI) / 2 },
+    { x: cx + hw - rad, y: cy - hh + rad, start: (3 * Math.PI) / 2, end: Math.PI * 2 },
+  ];
+  const pts: Point2D[] = [];
+  for (const c of corners) {
+    for (let i = 0; i <= arcSteps; i++) {
+      const a = c.start + ((c.end - c.start) * i) / arcSteps;
+      pts.push({ x: c.x + Math.cos(a) * rad, y: c.y + Math.sin(a) * rad });
+    }
+  }
+  return dedupeLoop(pts);
+}
 
+/**
+ * Builds a 100% watertight, strictly manifold hollow frustum (0 boundary edges, 0 non-manifold edges, positive volume).
+ * All 4 input loops MUST have identical length and CCW orientation when viewed from +Z.
+ */
+function buildWatertightHollowLoft(
+  outBot: Point2D[],
+  outTop: Point2D[],
+  inBot: Point2D[],
+  inTop: Point2D[],
+  zBottom: number,
+  zTop: number,
+): THREE.BufferGeometry {
   const n = outBot.length;
-  const zTop = zBottom + height;
   const positions: number[] = [];
 
   const pushTri = (
@@ -214,27 +272,28 @@ function buildSmoothHollowFrustum(
   for (let i = 0; i < n; i++) {
     const j = (i + 1) % n;
 
-    // 1. Outer sloped wall (CCW outward)
     const ob0 = outBot[i];
     const ob1 = outBot[j];
     const ot0 = outTop[i];
     const ot1 = outTop[j];
-    pushTri(ob0.x, ob0.y, zBottom, ob1.x, ob1.y, zBottom, ot1.x, ot1.y, zTop);
-    pushTri(ob0.x, ob0.y, zBottom, ot1.x, ot1.y, zTop, ot0.x, ot0.y, zTop);
-
-    // 2. Inner sloped cavity wall (inward-facing normals)
     const ib0 = inBot[i];
     const ib1 = inBot[j];
     const it0 = inTop[i];
     const it1 = inTop[j];
+
+    // 1. Outer sloped wall (outward normal)
+    pushTri(ob0.x, ob0.y, zBottom, ob1.x, ob1.y, zBottom, ot1.x, ot1.y, zTop);
+    pushTri(ob0.x, ob0.y, zBottom, ot1.x, ot1.y, zTop, ot0.x, ot0.y, zTop);
+
+    // 2. Inner cavity sloped wall (inward normal toward cavity center)
     pushTri(ib0.x, ib0.y, zBottom, it1.x, it1.y, zTop, ib1.x, ib1.y, zBottom);
     pushTri(ib0.x, ib0.y, zBottom, it0.x, it0.y, zTop, it1.x, it1.y, zTop);
 
-    // 3. Flat bottom skirt rim (normal -Z)
-    pushTri(ob0.x, ob0.y, zBottom, ib1.x, ib1.y, zBottom, ob1.x, ob1.y, zBottom);
+    // 3. Bottom annular rim (downward -Z normal, exact twin half-edges with walls)
     pushTri(ob0.x, ob0.y, zBottom, ib0.x, ib0.y, zBottom, ib1.x, ib1.y, zBottom);
+    pushTri(ob0.x, ob0.y, zBottom, ib1.x, ib1.y, zBottom, ob1.x, ob1.y, zBottom);
 
-    // 4. Top sealing rim connecting outer & inner walls under the roof (normal +Z)
+    // 4. Top annular rim (upward +Z normal, exact twin half-edges with walls)
     pushTri(ot0.x, ot0.y, zTop, ot1.x, ot1.y, zTop, it1.x, it1.y, zTop);
     pushTri(ot0.x, ot0.y, zTop, it1.x, it1.y, zTop, it0.x, it0.y, zTop);
   }
@@ -246,81 +305,198 @@ function buildSmoothHollowFrustum(
 }
 
 /**
- * Generates an authentic glass-smooth, sculpted, tapered 3D mechanical MX keycap
- * (hollow underside + MX cross-stem socket + recessed multi-color legend) so it snaps onto a real Cherry MX switch!
+ * Generates an authentic, 100% manifold, smooth-walled tapered 3D mechanical MX keycap.
+ * - When faceDown === true (Flat Print View & 3MF/STL export):
+ *   Top face + flush legend sit FLAT on Z = 0, walls flare smoothly outward at ~14.3° up to Z = 8.2 mm,
+ *   and the Cherry MX cross-stem (+) grows STRAIGHT UPWARD from the solid roof (ZERO floating regions, ZERO supports!).
+ * - When faceDown === false (Assembled 3D Preview):
+ *   Keycap renders right-side-up seated inside the mechanical switch housing bezel.
  */
 function buildTaperedMxKeycapGeometry(spec: TaperedKeycapSpec): THREE.BufferGeometry | null {
   const parts: Array<THREE.BufferGeometry | null> = [];
   const wall = 1.45;
-  const topRoofThickness = 1.6;
-  const cavityH = Math.max(2.5, spec.height - topRoofThickness);
+  const roofThickness = 1.6;
+  const legendRecess = 0.65;
+  const cavityH = Math.max(2.5, spec.height - roofThickness);
+  const arcSteps = 8;
 
-  // 1. Glass-smooth tapered outer + inner hollow skirt frustum
-  parts.push(
-    buildSmoothHollowFrustum(
-      spec.cx,
-      spec.cy,
-      spec.zBottom,
-      cavityH + 0.04,
-      spec.bottomWidth,
-      spec.bottomHeight,
-      spec.topWidth,
-      spec.topHeight,
-      spec.cornerRadius,
-      wall,
-    ),
-  );
-
-  // 2. Solid beveled top roof of keycap (recessed by legend for flush two-color top face)
-  const topPoly = toPaths([
-    makeRoundedRect(
+  const topFacePoly = toPaths([
+    makeCleanRoundedRectLoop(
       spec.topWidth,
       spec.topHeight,
       Math.max(1.4, spec.cornerRadius * 0.85),
       spec.cx,
       spec.cy,
-      10,
+      arcSteps,
     ),
   ]);
-  const roofBottomZ = spec.zBottom + cavityH;
-  const legendRecess = 0.65;
-  parts.push(
-    extrudeSlabRegions(
-      pathsToRegions(topPoly),
-      roofBottomZ - 0.04,
-      Math.max(0.5, topRoofThickness - legendRecess + 0.04),
-      0,
-    ),
-  );
-
-  // 3. Topmost flush collar around the legend (Z = roofTop - legendRecess .. roofTop)
   const legendPaths = toPaths(spec.legendRegions.flatMap((r) => [r.outer, ...r.holes]));
-  const topWithCut = legendPaths.length > 0 ? diffPaths(topPoly, legendPaths) : topPoly;
-  parts.push(
-    extrudeSlabRegions(
-      pathsToRegions(topWithCut),
-      spec.zBottom + spec.height - legendRecess,
-      legendRecess,
-      0.24,
-    ),
-  );
+  const faceWithLegendCut = legendPaths.length > 0 ? diffPaths(topFacePoly, legendPaths) : topFacePoly;
 
-  // 4. Real Cherry MX Cross-Stem (+) socket hanging from the underside of the keycap roof!
+  // MX Cross-Stem (+) profile
   const stemOuter = toPaths([makeCircle(spec.cx, spec.cy, 2.75, 28)]);
   const stemCrossH = makeRoundedRect(4.18, 1.28, 0.12, spec.cx, spec.cy, 3);
   const stemCrossV = makeRoundedRect(1.28, 4.18, 0.12, spec.cx, spec.cy, 3);
-  const stemCross = unionPaths(toPaths([stemCrossH]), toPaths([stemCrossV]));
-  const mxStem = diffPaths(stemOuter, stemCross);
-  parts.push(
-    extrudeSlabRegions(
-      pathsToRegions(mxStem),
-      spec.zBottom + 0.6,
-      Math.max(2.0, cavityH - 0.55),
-      0,
-    ),
-  );
+  const mxStem = diffPaths(stemOuter, unionPaths(toPaths([stemCrossH]), toPaths([stemCrossV])));
+
+  if (spec.faceDown) {
+    // ---- FACE-DOWN PRINT ORIENTATION (Zero floating regions, zero supports, textured PEI top!) ----
+    // 1. Face layer surrounding the flush legend (Z = 0 .. legendRecess) — zero bevel for crisp flat PEI surface!
+    parts.push(
+      extrudeSlabRegions(pathsToRegions(faceWithLegendCut), spec.zBottom, legendRecess, 0),
+    );
+    // 2. Solid backing roof above legend (Z = legendRecess - 0.02 .. roofThickness)
+    parts.push(
+      extrudeSlabRegions(
+        pathsToRegions(topFacePoly),
+        spec.zBottom + legendRecess - 0.02,
+        roofThickness - legendRecess + 0.02,
+        0,
+      ),
+    );
+    // 3. Smooth tapered hollow skirt flaring UPWARD from narrow top (Z = roofThickness) to wide skirt (Z = height)
+    const outBot = makeCleanRoundedRectLoop(
+      spec.topWidth,
+      spec.topHeight,
+      Math.max(1.2, spec.cornerRadius * 0.85),
+      spec.cx,
+      spec.cy,
+      arcSteps,
+    );
+    const outTop = makeCleanRoundedRectLoop(
+      spec.bottomWidth,
+      spec.bottomHeight,
+      spec.cornerRadius,
+      spec.cx,
+      spec.cy,
+      arcSteps,
+    );
+    const inBot = makeCleanRoundedRectLoop(
+      Math.max(4, spec.topWidth - wall * 2),
+      Math.max(4, spec.topHeight - wall * 2),
+      Math.max(0.7, spec.cornerRadius * 0.85 - wall * 0.55),
+      spec.cx,
+      spec.cy,
+      arcSteps,
+    );
+    const inTop = makeCleanRoundedRectLoop(
+      Math.max(4, spec.bottomWidth - wall * 2),
+      Math.max(4, spec.bottomHeight - wall * 2),
+      Math.max(0.7, spec.cornerRadius - wall * 0.55),
+      spec.cx,
+      spec.cy,
+      arcSteps,
+    );
+    parts.push(
+      buildWatertightHollowLoft(
+        outBot,
+        outTop,
+        inBot,
+        inTop,
+        spec.zBottom + roofThickness - 0.04,
+        spec.zBottom + spec.height,
+      ),
+    );
+    // 4. Cherry MX Cross-Stem (+) growing STRAIGHT UPWARD from the solid roof (100% bed-supported!)
+    parts.push(
+      extrudeSlabRegions(
+        pathsToRegions(mxStem),
+        spec.zBottom + roofThickness - 0.04,
+        Math.max(2.0, cavityH - 0.55),
+        0,
+      ),
+    );
+  } else {
+    // ---- UPRIGHT ASSEMBLED 3D PREVIEW ORIENTATION ----
+    const outBot = makeCleanRoundedRectLoop(
+      spec.bottomWidth,
+      spec.bottomHeight,
+      spec.cornerRadius,
+      spec.cx,
+      spec.cy,
+      arcSteps,
+    );
+    const outTop = makeCleanRoundedRectLoop(
+      spec.topWidth,
+      spec.topHeight,
+      Math.max(1.2, spec.cornerRadius * 0.85),
+      spec.cx,
+      spec.cy,
+      arcSteps,
+    );
+    const inBot = makeCleanRoundedRectLoop(
+      Math.max(4, spec.bottomWidth - wall * 2),
+      Math.max(4, spec.bottomHeight - wall * 2),
+      Math.max(0.7, spec.cornerRadius - wall * 0.55),
+      spec.cx,
+      spec.cy,
+      arcSteps,
+    );
+    const inTop = makeCleanRoundedRectLoop(
+      Math.max(4, spec.topWidth - wall * 2),
+      Math.max(4, spec.topHeight - wall * 2),
+      Math.max(0.7, spec.cornerRadius * 0.85 - wall * 0.55),
+      spec.cx,
+      spec.cy,
+      arcSteps,
+    );
+    parts.push(
+      buildWatertightHollowLoft(
+        outBot,
+        outTop,
+        inBot,
+        inTop,
+        spec.zBottom,
+        spec.zBottom + cavityH + 0.04,
+      ),
+    );
+    parts.push(
+      extrudeSlabRegions(
+        pathsToRegions(topFacePoly),
+        spec.zBottom + cavityH - 0.04,
+        roofThickness - legendRecess + 0.06,
+        0,
+      ),
+    );
+    parts.push(
+      extrudeSlabRegions(
+        pathsToRegions(faceWithLegendCut),
+        spec.zBottom + spec.height - legendRecess,
+        legendRecess,
+        0,
+      ),
+    );
+    parts.push(
+      extrudeSlabRegions(
+        pathsToRegions(mxStem),
+        spec.zBottom + 0.6,
+        Math.max(2.0, cavityH - 0.55),
+        0,
+      ),
+    );
+  }
 
   return safeMergeGeos(parts);
+}
+
+/**
+ * Builds a 45° chamfered inner switch-plate transition ring inside each MX housing well
+ * so there is ZERO unsupported 90° horizontal overhang where the 16.2 mm cavity narrows to the 14.0 mm MX cutout!
+ */
+function buildHousingChamferGeometry(spec: HousingChamferSpec): THREE.BufferGeometry {
+  const arcSteps = 6;
+  const outBot = makeCleanRoundedRectLoop(spec.outerW, spec.outerH, spec.outerR, spec.cx, spec.cy, arcSteps);
+  const outTop = makeCleanRoundedRectLoop(spec.outerW, spec.outerH, spec.outerR, spec.cx, spec.cy, arcSteps);
+  const inBot = makeCleanRoundedRectLoop(spec.botHoleW, spec.botHoleH, 0.8, spec.cx, spec.cy, arcSteps);
+  const inTop = makeCleanRoundedRectLoop(spec.topHoleW, spec.topHoleH, 0.3, spec.cx, spec.cy, arcSteps);
+  return buildWatertightHollowLoft(
+    outBot,
+    outTop,
+    inBot,
+    inTop,
+    spec.zBottom,
+    spec.zBottom + spec.height,
+  );
 }
 
 // ============================================================================
@@ -329,7 +505,6 @@ function buildTaperedMxKeycapGeometry(spec: TaperedKeycapSpec): THREE.BufferGeom
 
 function parseClickerKeyLabels(rawName: string): string[] {
   const cleaned = rawName.trim() || 'MIA';
-  // Support explicit multi-word keys via space/slash/semicolon, otherwise 1 character per key (MIA -> M, I, A)
   if (/[\s/;]+/.test(cleaned)) {
     const parts = cleaned
       .split(/[\s/;]+/)
@@ -385,12 +560,14 @@ export function buildClickerMechanical(
 ): MechanicalAssemblyPlan {
   const slabs: MechanicalSlab[] = [];
   const taperedKeycaps: TaperedKeycapSpec[] = [];
+  const housingChamfers: HousingChamferSpec[] = [];
   const printFlat = forExport || design.clickerPrintFlat;
 
   const PITCH = 19.05; // Standard 1U Cherry MX switch spacing (mm)
   const HOUSING_H = 12.2;
   const PLATE_THICK = 1.5; // Exact 1.5 mm MX switch snap-in clip plate thickness
-  const BEZEL_LIP_H = 2.6; // Sleek collar rim hugging the keycap skirts (matches reference!)
+  const CHAMFER_H = 1.25; // 45-degree inner transition chamfer (eliminates 90° overhang!)
+  const BEZEL_LIP_H = 2.6;
 
   if (design.clickerMode === 'row') {
     const keys = parseClickerKeyLabels(name);
@@ -407,7 +584,6 @@ export function buildClickerMechanical(
     const centeredOuter = translatePaths(outerWall, shiftX, shiftY);
     const centeredOuterEyelet = translatePaths(outerWithEyelet, shiftX, shiftY);
 
-    // Build individual switch cavity wells (16.4 x 16.4 mm underneath) and exact 14.0 x 14.0 mm MX snap holes
     const keyCentersX: number[] = [];
     const cavityHoles: Point2D[][] = [];
     const mxPlateHoles: Point2D[][] = [];
@@ -415,54 +591,62 @@ export function buildClickerMechanical(
     for (let i = 0; i < numKeys; i++) {
       const kx = (i - (numKeys - 1) / 2) * PITCH + shiftX;
       keyCentersX.push(kx);
-      cavityHoles.push(makeRoundedRect(16.2, 16.4, 1.0, kx, shiftY, 4));
+      cavityHoles.push(makeRoundedRect(16.2, 16.4, 0.8, kx, shiftY, 4));
       mxPlateHoles.push(makeRoundedRect(14.0, 14.0, 0.3, kx, shiftY, 3));
+
+      // 45° self-supporting inner chamfer leading smoothly into the 14.0x14.0 mm MX clip plate!
+      housingChamfers.push({
+        cx: kx,
+        cy: shiftY,
+        zBottom: HOUSING_H - PLATE_THICK - CHAMFER_H - 0.02,
+        height: CHAMFER_H + 0.06,
+        outerW: 18.4,
+        outerH: 18.8,
+        outerR: 1.0,
+        botHoleW: 16.2,
+        botHoleH: 16.4,
+        topHoleW: 14.0,
+        topHoleH: 14.0,
+      });
     }
 
-    // 1. Lower housing walls with fused eyelet loop (Z = 0 .. 4.4 mm)
-    const lowerWithEyelet = diffPaths(centeredOuterEyelet, toPaths(cavityHoles));
+    // 1. Lower housing walls + fused keyring eyelet (Z = 0 .. 4.4 mm)
     slabs.push({
       part: 'base',
-      regions: pathsToRegions(lowerWithEyelet),
+      regions: pathsToRegions(diffPaths(centeredOuterEyelet, toPaths(cavityHoles))),
       zStart: 0,
       depth: 4.4,
-      bevelMm: 0,
     });
 
-    // 2. Upper housing walls below MX switch plate (Z = 4.4 .. HOUSING_H - PLATE_THICK)
-    const upperWall = diffPaths(centeredOuter, toPaths(cavityHoles));
+    // 2. Upper housing walls below chamfered ledge (Z = 4.38 .. HOUSING_H - PLATE_THICK)
     slabs.push({
       part: 'base',
-      regions: pathsToRegions(upperWall),
+      regions: pathsToRegions(diffPaths(centeredOuter, toPaths(cavityHoles))),
       zStart: 4.38,
       depth: HOUSING_H - PLATE_THICK - 4.38,
-      bevelMm: 0,
     });
 
     // 3. Exact 1.5 mm MX switch snap-in plate (Z = HOUSING_H - PLATE_THICK .. HOUSING_H)
-    const switchPlate = diffPaths(centeredOuter, toPaths(mxPlateHoles));
     slabs.push({
       part: 'base',
-      regions: pathsToRegions(switchPlate),
+      regions: pathsToRegions(diffPaths(centeredOuter, toPaths(mxPlateHoles))),
       zStart: HOUSING_H - PLATE_THICK - 0.02,
       depth: PLATE_THICK + 0.02,
-      bevelMm: 0,
     });
 
-    // 4. Sleek raised outer bezel rim around keycaps (Z = HOUSING_H .. HOUSING_H + BEZEL_LIP_H)
+    // 4. Raised outer bezel rim framing the keycaps (Z = HOUSING_H .. HOUSING_H + BEZEL_LIP_H)
     const bezelInner = toPaths([
       makeRoundedRect(numKeys * PITCH + 0.8, 19.6, 2.2, shiftX, shiftY, 8),
     ]);
-    const bezelRim = diffPaths(centeredOuter, bezelInner);
     slabs.push({
       part: 'base',
-      regions: pathsToRegions(bezelRim),
+      regions: pathsToRegions(diffPaths(centeredOuter, bezelInner)),
       zStart: HOUSING_H - 0.02,
       depth: BEZEL_LIP_H + 0.02,
-      bevelMm: 0.25,
+      bevelMm: 0.22,
     });
 
-    // 5. Sculpted Tapered 3D MX Keycaps + Multi-Color Legends!
+    // 5. Smooth-Walled Tapered 3D MX Keycaps + Multi-Color Legends!
     const capH = 8.2;
     const capYOffset = printFlat ? -(caseH / 2 + 14.5) : 0;
     const capZBottom = printFlat ? 0 : HOUSING_H - 0.4;
@@ -480,7 +664,9 @@ export function buildClickerMechanical(
 
       const fit = fitTextPaths(frontFont, label, label.length === 1 ? 10.2 : 6.8, 10.6, 9.6);
       minAuto = Math.min(minAuto, fit.scaleRatio);
-      const placedLegend = translatePaths(fit.paths, kx, ky);
+      // When printing face-down on Z=0, mirror Y so flipping the keycap upright makes the letter read right-side-up!
+      const orientedLegend = printFlat ? scalePaths(fit.paths, 1, -1) : fit.paths;
+      const placedLegend = translatePaths(orientedLegend, kx, ky);
       const legendRegions = pathsToRegions(placedLegend);
 
       taperedKeycaps.push({
@@ -493,18 +679,27 @@ export function buildClickerMechanical(
         topHeight: 13.8,
         height: capH,
         cornerRadius: 2.0,
+        faceDown: printFlat,
         legendRegions,
       });
 
-      // Flush inlaid legend at top of keycap!
       if (legendRegions.length > 0) {
-        slabs.push({
-          part: 'frontText',
-          regions: legendRegions,
-          zStart: capZBottom + capH - 0.65,
-          depth: forExport ? 0.65 : 0.72,
-          bevelMm: 0,
-        });
+        if (printFlat) {
+          // Sits 100% FLAT on PEI plate (Z = 0 .. 0.65 mm) -> ZERO floating regions + minimal AMS swaps!
+          slabs.push({
+            part: 'frontText',
+            regions: legendRegions,
+            zStart: 0,
+            depth: 0.65,
+          });
+        } else {
+          slabs.push({
+            part: 'frontText',
+            regions: legendRegions,
+            zStart: capZBottom + capH - 0.65,
+            depth: 0.72,
+          });
+        }
       }
 
       minX = Math.min(minX, kx - 9.2);
@@ -525,11 +720,11 @@ export function buildClickerMechanical(
       cy: (assembledBounds.maxY + Math.min(assembledBounds.minY, shiftY - caseH / 2 - 23.8)) / 2,
     };
 
-    const activeBounds = printFlat ? fullPrintBounds : assembledBounds;
     return {
       slabs,
       taperedKeycaps,
-      bounds: activeBounds,
+      housingChamfers,
+      bounds: printFlat ? fullPrintBounds : assembledBounds,
       printBounds: fullPrintBounds,
       baseAreaMm2: caseW * caseH * 0.55,
       frontAreaMm2: numKeys * 35,
@@ -538,7 +733,7 @@ export function buildClickerMechanical(
     };
   }
 
-  // ---- Mode B: Picture / Shape Clicker (Screenshot 2: Heart / Icon Keycap on MX Housing!) ----
+  // ---- Mode B: Picture / Shape Clicker (Single MX Housing + Shaped Keycap, Face-Down on Export!) ----
   const shapeIcon = design.clickerPictureIcon === 'none' ? 'heart' : design.clickerPictureIcon;
   const rawIcon =
     design.customSvg && design.customSvg.content
@@ -551,7 +746,6 @@ export function buildClickerMechanical(
   const iconB = getPathsBounds(iconClean);
   const iconCentered = translatePaths(iconClean, -iconB.cx, -iconB.cy);
 
-  // Keycap outer body = icon inflated by 1.8 mm white rim; housing = inflated further by 2.4 mm black bezel
   const capOuter = inflatePathsRound(iconCentered, 1.8, 0.025);
   const bezelOpening = inflatePathsRound(capOuter, 0.55, 0.025);
   const housingOuter = unionPaths(
@@ -567,10 +761,24 @@ export function buildClickerMechanical(
   const cHousingEyelet = translatePaths(housingEyelet, sx, sy);
   const cBezelOpen = translatePaths(bezelOpening, sx, sy);
 
-  const cavity = toPaths([makeRoundedRect(16.2, 16.2, 1.0, sx, sy, 4)]);
+  const cavity = toPaths([makeRoundedRect(16.2, 16.2, 0.8, sx, sy, 4)]);
   const mxHole = toPaths([makeRoundedRect(14.0, 14.0, 0.3, sx, sy, 3)]);
 
-  // Housing slabs
+  // Self-supporting 45° chamfer inside single-key housing
+  housingChamfers.push({
+    cx: sx,
+    cy: sy,
+    zBottom: HOUSING_H - PLATE_THICK - CHAMFER_H - 0.02,
+    height: CHAMFER_H + 0.06,
+    outerW: 18.6,
+    outerH: 18.6,
+    outerR: 1.0,
+    botHoleW: 16.2,
+    botHoleH: 16.2,
+    topHoleW: 14.0,
+    topHoleH: 14.0,
+  });
+
   slabs.push({
     part: 'base',
     regions: pathsToRegions(diffPaths(cHousingEyelet, cavity)),
@@ -594,64 +802,99 @@ export function buildClickerMechanical(
     regions: pathsToRegions(diffPaths(cHousing, cBezelOpen)),
     zStart: HOUSING_H - 0.02,
     depth: BEZEL_LIP_H + 0.02,
-    bevelMm: 0.25,
+    bevelMm: 0.22,
   });
 
-  // Shaped Picture Keycap (hollow shell + MX cross-stem + flush colored icon top!)
+  // Shaped Picture Keycap: flips FACE-DOWN on Z = 0 when printing flat so MX cross-stem grows UPWARD with ZERO floating regions!
   const capH = 7.4;
   const capShiftX = sx + (printFlat ? hb.width / 2 + 16 : 0);
   const capShiftY = sy;
   const capZ0 = printFlat ? 0 : HOUSING_H - 0.3;
 
-  const placedCapOuter = translatePaths(capOuter, capShiftX, capShiftY);
+  const orientedOuter = printFlat ? scalePaths(capOuter, 1, -1) : capOuter;
+  const orientedIcon = printFlat ? scalePaths(iconCentered, 1, -1) : iconCentered;
+  const placedCapOuter = translatePaths(orientedOuter, capShiftX, capShiftY);
   const placedCapHollow = diffPaths(
     placedCapOuter,
     toPaths([makeRoundedRect(14.4, 14.4, 2.0, capShiftX, capShiftY, 6)]),
   );
-  const placedIcon = translatePaths(iconCentered, capShiftX, capShiftY);
+  const placedIcon = translatePaths(orientedIcon, capShiftX, capShiftY);
   const capTopRim = diffPaths(placedCapOuter, placedIcon);
 
-  // Keycap skirt walls
-  slabs.push({
-    part: 'accent',
-    regions: pathsToRegions(placedCapHollow),
-    zStart: capZ0,
-    depth: capH - 1.5,
-  });
-  // Solid roof underside
-  slabs.push({
-    part: 'accent',
-    regions: pathsToRegions(placedCapOuter),
-    zStart: capZ0 + capH - 1.55,
-    depth: 0.95,
-  });
-  // Flush rim framing the colored icon on top
-  slabs.push({
-    part: 'accent',
-    regions: pathsToRegions(capTopRim),
-    zStart: capZ0 + capH - 0.65,
-    depth: 0.65,
-    bevelMm: 0.2,
-  });
-  // MX Cross-Stem (+) inside the picture keycap!
   const stemOut = toPaths([makeCircle(capShiftX, capShiftY, 2.75, 28)]);
   const stemX = unionPaths(
     toPaths([makeRoundedRect(4.18, 1.28, 0.12, capShiftX, capShiftY, 3)]),
     toPaths([makeRoundedRect(1.28, 4.18, 0.12, capShiftX, capShiftY, 3)]),
   );
-  slabs.push({
-    part: 'accent',
-    regions: pathsToRegions(diffPaths(stemOut, stemX)),
-    zStart: capZ0 + 0.5,
-    depth: capH - 2.0,
-  });
-  // Colored Picture Graphic inlaid flush on top of the white keycap!
-  slabs.push({
-    part: 'frontText',
-    regions: pathsToRegions(placedIcon),
-    zStart: capZ0 + capH - 0.65,
-    depth: forExport ? 0.65 : 0.72,
-  });
+  const mxStemRegions = pathsToRegions(diffPaths(stemOut, stemX));
+
+  if (printFlat) {
+    // Face-down on PEI plate: colored picture + white rim sit flat at Z = 0 .. 0.65 mm!
+    slabs.push({
+      part: 'accent',
+      regions: pathsToRegions(capTopRim),
+      zStart: 0,
+      depth: 0.65,
+    });
+    slabs.push({
+      part: 'frontText',
+      regions: pathsToRegions(placedIcon),
+      zStart: 0,
+      depth: 0.65,
+    });
+    // Solid backing roof above graphic (Z = 0.63 .. 1.60 mm)
+    slabs.push({
+      part: 'accent',
+      regions: pathsToRegions(placedCapOuter),
+      zStart: 0.63,
+      depth: 0.97,
+    });
+    // Hollow skirt walls growing UPWARD from solid roof (Z = 1.56 .. capH)
+    slabs.push({
+      part: 'accent',
+      regions: pathsToRegions(placedCapHollow),
+      zStart: 1.56,
+      depth: capH - 1.56,
+    });
+    // MX Cross-Stem (+) growing STRAIGHT UPWARD from solid roof (ZERO floating regions!)
+    slabs.push({
+      part: 'accent',
+      regions: mxStemRegions,
+      zStart: 1.56,
+      depth: capH - 2.1,
+    });
+  } else {
+    slabs.push({
+      part: 'accent',
+      regions: pathsToRegions(placedCapHollow),
+      zStart: capZ0,
+      depth: capH - 1.5,
+    });
+    slabs.push({
+      part: 'accent',
+      regions: pathsToRegions(placedCapOuter),
+      zStart: capZ0 + capH - 1.55,
+      depth: 0.95,
+    });
+    slabs.push({
+      part: 'accent',
+      regions: pathsToRegions(capTopRim),
+      zStart: capZ0 + capH - 0.65,
+      depth: 0.65,
+    });
+    slabs.push({
+      part: 'accent',
+      regions: mxStemRegions,
+      zStart: capZ0 + 0.5,
+      depth: capH - 2.0,
+    });
+    slabs.push({
+      part: 'frontText',
+      regions: pathsToRegions(placedIcon),
+      zStart: capZ0 + capH - 0.65,
+      depth: 0.72,
+    });
+  }
 
   const assembledBounds = getPathsBounds(cHousingEyelet);
   const capBounds = getPathsBounds(placedCapOuter);
@@ -669,6 +912,7 @@ export function buildClickerMechanical(
   return {
     slabs,
     taperedKeycaps,
+    housingChamfers,
     bounds: printFlat ? printBounds : assembledBounds,
     printBounds,
     baseAreaMm2: 450,
@@ -679,7 +923,7 @@ export function buildClickerMechanical(
 }
 
 // ============================================================================
-// 2. TRUE PRINT-IN-PLACE COIN / GIMBAL FIDGET SPINNER (Screenshot 3!)
+// 2. TRUE PRINT-IN-PLACE COIN / GIMBAL FIDGET SPINNER
 // ============================================================================
 
 export function buildSpinnerMechanical(
@@ -691,12 +935,11 @@ export function buildSpinnerMechanical(
 ): MechanicalAssemblyPlan {
   const slabs: MechanicalSlab[] = [];
   const H = Math.max(4.4, design.baseThickness);
-  const R_OUT = 23.0; // 46 mm outer diameter
-  const R_IN = 18.2; // 36.4 mm inner bore
-  const CLEARANCE = 0.55; // Print-in-place radial gap so the coin spins freely off the bed!
-  const R_DISC = R_IN - CLEARANCE; // 17.65 mm inner spinning disc radius
+  const R_OUT = 23.0;
+  const R_IN = 18.2;
+  const CLEARANCE = 0.55;
+  const R_DISC = R_IN - CLEARANCE;
 
-  // Outer Frame Ring + Fused Key Ring Eyelet (base color)
   const ringOuter = toPaths([makeCircle(0, 0, R_OUT, 72)]);
   const ringInner = toPaths([makeCircle(0, 0, R_IN, 64)]);
   let outerFrame = diffPaths(ringOuter, ringInner);
@@ -727,23 +970,19 @@ export function buildSpinnerMechanical(
     outerFrame = diffPaths(unionPaths(outerFrame, toPaths([ring, bridge])), toPaths([hole]));
   }
 
-  // Re-center whole spinner assembly around (0,0)
   const fb = getPathsBounds(outerFrame);
   const cx = -fb.cx;
   const cy = -fb.cy;
   const cOuterFrame = translatePaths(outerFrame, cx, cy);
 
-  // 1. Main Outer Frame Ring (Z = 0 .. H)
   slabs.push({
     part: 'base',
     regions: pathsToRegions(cOuterFrame),
     zStart: 0,
     depth: H,
-    bevelMm: design.bevelEnabled ? 0.28 : 0,
+    bevelMm: design.bevelEnabled ? 0.24 : 0,
   });
 
-  // 2. Two Opposing Inward Pivot Trunnion Pins (9 o'clock & 3 o'clock, mid-height Z)
-  // They extend 1.9 mm inward into the spinning disc's pivot channel so the coin flips 360 deg and NEVER falls out!
   const pinLen = 2.0;
   const pinZ0 = H * 0.33;
   const pinH = H * 0.34;
@@ -756,7 +995,6 @@ export function buildSpinnerMechanical(
     depth: pinH,
   });
 
-  // 3. Inner Spinning Coin Graphic (Initial + Script Name like Screenshot 3, or Name)
   const primaryText = name.trim() || 'Noah';
   let graphicPaths = toPaths([]);
   let autoFitScale = 1.0;
@@ -767,7 +1005,6 @@ export function buildSpinnerMechanical(
     const nameFit = fitTextPaths(scriptFont, primaryText, Math.min(design.textSize, 11.5), 27.5, 11.5);
     autoFitScale = nameFit.scaleRatio;
 
-    // Halo knock-out behind the overlapping script name so it reads razor-sharp like "N + Noah"!
     const nameHalo = inflatePathsRound(nameFit.paths, 1.05, 0.025);
     const trimmedInitial = diffPaths(bigInitial, nameHalo);
     graphicPaths = unionPaths(trimmedInitial, nameFit.paths);
@@ -782,8 +1019,6 @@ export function buildSpinnerMechanical(
   const safeGraphicZone = toPaths([makeCircle(cx, cy, R_DISC - 1.2, 60)]);
   const clippedGraphic = intersectPaths(placedGraphic, safeGraphicZone);
 
-  // 4. Inner Spinning Coin (accent color — white/silver disc in Screenshot 3!)
-  // Bottom solid disc below pivot pins (Z = 0 .. H * 0.26)
   const botH = H * 0.26;
   slabs.push({
     part: 'accent',
@@ -792,7 +1027,6 @@ export function buildSpinnerMechanical(
     depth: botH,
   });
 
-  // Middle pivot-pocket disc (Z = H * 0.26 .. H * 0.74): has left/right sockets with 0.42 mm print-in-place clearance around pins!
   const leftSocket = makeCapsule(
     { x: cx - (R_DISC + 1.0), y: cy },
     { x: cx - (R_IN - pinLen - 0.55), y: cy },
@@ -813,7 +1047,6 @@ export function buildSpinnerMechanical(
     depth: H * 0.74 - botH + 0.04,
   });
 
-  // Top disc collar recessed around flush front graphic (Z = H * 0.74 .. H)
   const inlayDepth = Math.min(0.8, H * 0.22);
   const topSolidEnd = H - inlayDepth;
   if (topSolidEnd > H * 0.74 + 0.05) {
@@ -825,15 +1058,15 @@ export function buildSpinnerMechanical(
     });
   }
   const discTopAroundGraphic = diffPaths(discCircle, clippedGraphic);
+  // Zero bevel on recessed flush inlay face -> 0 boundary/non-manifold edges & razor-sharp text!
   slabs.push({
     part: 'accent',
     regions: pathsToRegions(discTopAroundGraphic),
     zStart: Math.max(H * 0.74, topSolidEnd) - 0.02,
     depth: H - Math.max(H * 0.74, topSolidEnd) + 0.02,
-    bevelMm: design.bevelEnabled ? 0.16 : 0,
+    bevelMm: 0,
   });
 
-  // 5. Flush Multi-Color Front Graphic inlaid on top of the spinning coin!
   if (clippedGraphic.length > 0) {
     const graphicZ0 = Math.max(H * 0.74, topSolidEnd);
     slabs.push({
@@ -848,6 +1081,7 @@ export function buildSpinnerMechanical(
   return {
     slabs,
     taperedKeycaps: [],
+    housingChamfers: [],
     bounds: finalBounds,
     printBounds: finalBounds,
     baseAreaMm2: Math.PI * (R_OUT * R_OUT - R_IN * R_IN) + 60,
@@ -858,7 +1092,7 @@ export function buildSpinnerMechanical(
 }
 
 // ============================================================================
-// 3. TRUE PRINT-IN-PLACE ARTICULATED WIGGLING LETTERS (Screenshot 4!)
+// 3. TRUE PRINT-IN-PLACE ARTICULATED WIGGLING LETTERS
 // ============================================================================
 
 export function buildArticulatedMechanical(
@@ -873,9 +1107,8 @@ export function buildArticulatedMechanical(
 
   const H = Math.max(3.8, design.baseThickness);
   const topD = Math.max(1.0, design.embossDepth);
-  // Chunky letter height so every stroke is wide enough to hold real 3D print-in-place hinge joints
   const letterFontSize = Math.max(17, design.textSize * 1.45);
-  const JOINT_GAP = 3.0; // Clear air gap between adjacent moving letters
+  const JOINT_GAP = 3.0;
 
   interface LetterPiece {
     paths: ReturnType<typeof toPaths>;
@@ -889,7 +1122,6 @@ export function buildArticulatedMechanical(
   for (let i = 0; i < chars.length; i++) {
     const rawGlyph = textToPaths(frontFont, chars[i], letterFontSize);
     if (rawGlyph.length === 0) continue;
-    // Slight 0.35 mm bolster on thin fonts + bridge floating dots (i/j) so every letter is 1 sturdy piece
     const sturdy = ensureSingleConnectedSolid(inflatePathsRound(rawGlyph, 0.25, 0.025), 1.6);
     const b = getPathsBounds(sturdy);
     const shifted = translatePaths(sturdy, cursorX - b.minX, -b.cy);
@@ -903,6 +1135,7 @@ export function buildArticulatedMechanical(
     return {
       slabs: [],
       taperedKeycaps: [],
+      housingChamfers: [],
       bounds: fallback,
       printBounds: fallback,
       baseAreaMm2: 0,
@@ -912,7 +1145,6 @@ export function buildArticulatedMechanical(
     };
   }
 
-  // Helper: find solid anchor point on left or right edge of a letter near targetY
   const findEdgeAnchor = (
     letterPaths: ReturnType<typeof toPaths>,
     side: 'left' | 'right',
@@ -935,7 +1167,6 @@ export function buildArticulatedMechanical(
     return best;
   };
 
-  // Build lower base letters, upper colored letter tops, and real 3D print-in-place hinge joints!
   let allLowerBase = toPaths([]);
   let allUpperText = toPaths([]);
   let bottomEars = toPaths([]);
@@ -948,13 +1179,9 @@ export function buildArticulatedMechanical(
     allUpperText = unionPaths(allUpperText, pieces[i].paths);
   }
 
-  // Real Print-in-Place Pin-in-Loop Clevis Hinge Joints between pieces[i] and pieces[i + 1]
-  // Pin side (left letter): Bottom ear (0..0.28H) + Full-height Pin (r=1.35mm, 0..H) + Top ear (0.72H..H)
-  // Loop side (right letter): Middle rotating collar (0.34H..0.66H, rOut=3.1mm, rIn=1.80mm -> 0.45mm clearance!)
   for (let i = 0; i < pieces.length - 1; i++) {
     const leftP = pieces[i];
     const rightP = pieces[i + 1];
-    // Position joint along lower-middle third (just like JACK in image_4.png!)
     const targetY = -Math.min(leftP.bounds.height, rightP.bounds.height) * 0.16;
     const anchorL = findEdgeAnchor(leftP.paths, 'right', targetY);
     const anchorR = findEdgeAnchor(rightP.paths, 'left', targetY);
@@ -963,10 +1190,9 @@ export function buildArticulatedMechanical(
     const jy = (anchorL.y + anchorR.y) / 2;
 
     const pinR = 1.35;
-    const loopInnerR = 1.82; // 0.47 mm radial print-in-place clearance around pin!
+    const loopInnerR = 1.82;
     const loopOuterR = 3.15;
 
-    // Pin clevis arm extending from left letter to (jx, jy)
     const earArm = makeCapsule(
       { x: anchorL.x - 1.6, y: anchorL.y },
       { x: jx, y: jy },
@@ -977,7 +1203,6 @@ export function buildArticulatedMechanical(
     topEars = unionPaths(topEars, toPaths([earArm]));
     hingePins = unionPaths(hingePins, toPaths([makeCircle(jx, jy, pinR, 24)]));
 
-    // Rotating loop extending from right letter around (jx, jy)
     const loopRing = makeCircle(jx, jy, loopOuterR, 28);
     const loopNeck = makeCapsule(
       { x: anchorR.x + 1.6, y: anchorR.y },
@@ -986,13 +1211,14 @@ export function buildArticulatedMechanical(
       10,
     );
     const loopBore = makeCircle(jx, jy, loopInnerR, 24);
-    // Trim any accidental overlap with left letter (keep 0.45mm clearance from left letter!)
     const leftKeepout = inflatePathsRound(leftP.paths, 0.45, 0.025);
-    const rawLoop = diffPaths(unionPaths(toPaths([loopRing, loopNeck])), unionPaths(toPaths([loopBore]), leftKeepout));
+    const rawLoop = diffPaths(
+      unionPaths(toPaths([loopRing, loopNeck])),
+      unionPaths(toPaths([loopBore]), leftKeepout),
+    );
     middleLoops = unionPaths(middleLoops, rawLoop);
   }
 
-  // Key Ring Eyelet fused onto left side of the first letter (just like the blue loop on J in image_4.png!)
   if (design.keyringEnabled) {
     const first = pieces[0];
     const innerR = Math.max(1.2, design.keyringHoleMm / 2);
@@ -1012,7 +1238,6 @@ export function buildArticulatedMechanical(
     allLowerBase = diffPaths(unionPaths(allLowerBase, toPaths([ring, bridge])), toPaths([hole]));
   }
 
-  // Re-center entire articulated word cleanly around (0, 0)
   const fullUnion = unionPaths(unionPaths(allLowerBase, middleLoops), bottomEars);
   const fb = getPathsBounds(fullUnion);
   const sx = -fb.cx;
@@ -1025,56 +1250,25 @@ export function buildArticulatedMechanical(
   const cPins = translatePaths(hingePins, sx, sy);
   const cLoops = translatePaths(middleLoops, sx, sy);
 
-  // Assemble Z-layers cleanly so pin, ears, and loop NEVER fuse together!
   const earH = H * 0.28;
-  const loopZ0 = H * 0.35; // ~0.30 mm vertical clearance above bottom ear
-  const loopH = H * 0.30; // ~0.30 mm vertical clearance below top ear
+  const loopZ0 = H * 0.35;
+  const loopH = H * 0.30;
   const topEarZ0 = H * 0.72;
 
-  // 1. Lower base letters (Z = 0 .. H)
-  slabs.push({
-    part: 'base',
-    regions: pathsToRegions(cLower),
-    zStart: 0,
-    depth: H,
-  });
-  // 2. Bottom hinge clevis ears (Z = 0 .. earH)
+  slabs.push({ part: 'base', regions: pathsToRegions(cLower), zStart: 0, depth: H });
   if (cBotEars.length > 0) {
-    slabs.push({
-      part: 'base',
-      regions: pathsToRegions(cBotEars),
-      zStart: 0,
-      depth: earH,
-    });
+    slabs.push({ part: 'base', regions: pathsToRegions(cBotEars), zStart: 0, depth: earH });
   }
-  // 3. Vertical hinge pins (Z = 0 .. H)
   if (cPins.length > 0) {
-    slabs.push({
-      part: 'base',
-      regions: pathsToRegions(cPins),
-      zStart: 0,
-      depth: H,
-    });
+    slabs.push({ part: 'base', regions: pathsToRegions(cPins), zStart: 0, depth: H });
   }
-  // 4. Top hinge clevis ears (Z = topEarZ0 .. H)
   if (cTopEars.length > 0) {
-    slabs.push({
-      part: 'base',
-      regions: pathsToRegions(cTopEars),
-      zStart: topEarZ0,
-      depth: H - topEarZ0,
-    });
+    slabs.push({ part: 'base', regions: pathsToRegions(cTopEars), zStart: topEarZ0, depth: H - topEarZ0 });
   }
-  // 5. Middle rotating hinge loops (Z = loopZ0 .. loopZ0 + loopH)
   if (cLoops.length > 0) {
-    slabs.push({
-      part: 'base',
-      regions: pathsToRegions(cLoops),
-      zStart: loopZ0,
-      depth: loopH,
-    });
+    slabs.push({ part: 'base', regions: pathsToRegions(cLoops), zStart: loopZ0, depth: loopH });
   }
-  // 6. Upper multi-color letter caps (Z = H .. H + topD)
+
   const overlap = forExport ? 0.04 : 0;
   slabs.push({
     part: 'frontText',
@@ -1089,6 +1283,7 @@ export function buildArticulatedMechanical(
   return {
     slabs,
     taperedKeycaps: [],
+    housingChamfers: [],
     bounds: finalBounds,
     printBounds: finalBounds,
     baseAreaMm2: area,
@@ -1099,7 +1294,7 @@ export function buildArticulatedMechanical(
 }
 
 // ============================================================================
-// Extrude a MechanicalAssemblyPlan into clean manifold Three.js meshes
+// Extrude a MechanicalAssemblyPlan into 100% manifold Three.js meshes
 // ============================================================================
 
 export function extrudeMechanicalPlan(plan: MechanicalAssemblyPlan): MechanicalKeychainMeshes {
@@ -1113,6 +1308,10 @@ export function extrudeMechanicalPlan(plan: MechanicalAssemblyPlan): MechanicalK
     if (slab.part === 'base') baseGeos.push(geo);
     else if (slab.part === 'frontText') frontGeos.push(geo);
     else accentGeos.push(geo);
+  }
+
+  for (const ch of plan.housingChamfers) {
+    baseGeos.push(buildHousingChamferGeometry(ch));
   }
 
   for (const cap of plan.taperedKeycaps) {

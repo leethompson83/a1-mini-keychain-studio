@@ -991,19 +991,21 @@ function buildSmartQrCodePaths(
   const quietModules = invertedForContrast ? 1.5 : 0;
   const totalGridModules = count + quietModules * 2;
   const cell = targetSizeMm / totalGridModules;
-  const pad = Math.min(0.02, cell * 0.03);
+  const pad = Math.min(0.035, cell * 0.045);
   const dataSpan = count * cell;
   const origin = -dataSpan / 2;
 
-  const darkRects: Point2D[][] = [];
+  const rects: Point2D[][] = [];
   for (let r = 0; r < count; r++) {
     for (let c = 0; c < count; c++) {
-      if (qr.modules.get(r, c)) {
+      const isDark = Boolean(qr.modules.get(r, c));
+      const shouldPrint = invertedForContrast ? !isDark : isDark;
+      if (shouldPrint) {
         const x0 = origin + c * cell - pad;
         const x1 = origin + (c + 1) * cell + pad;
         const y1 = -origin - r * cell + pad;
         const y0 = -origin - (r + 1) * cell - pad;
-        darkRects.push([
+        rects.push([
           { x: x0, y: y0 },
           { x: x1, y: y0 },
           { x: x1, y: y1 },
@@ -1013,11 +1015,13 @@ function buildSmartQrCodePaths(
     }
   }
 
-  let qrPaths = unionPaths(toPaths(darkRects), undefined, FILL_NONZERO);
+  let qrPaths = unionPaths(toPaths(rects), undefined, FILL_NONZERO);
   if (invertedForContrast) {
-    // Full light square plate (including quiet zone) MINUS dark modules -> crisp dark-on-light QR!
-    const lightPlate = toPaths([makeRoundedRect(targetSizeMm, targetSizeMm, 0.8, 0, 0, 4)]);
-    qrPaths = diffPaths(lightPlate, qrPaths);
+    // Add solid quiet-zone light frame around the QR data grid so scanners detect borders instantly
+    const outerFrame = toPaths([makeRoundedRect(targetSizeMm, targetSizeMm, 0.8, 0, 0, 4)]);
+    const innerWindow = toPaths([makeRoundedRect(dataSpan - pad * 2, dataSpan - pad * 2, 0.05, 0, 0, 2)]);
+    const quietBorder = diffPaths(outerFrame, innerWindow);
+    qrPaths = unionPaths(qrPaths, quietBorder, FILL_NONZERO);
   }
 
   if (Math.abs(rotateDeg) >= 0.5) {

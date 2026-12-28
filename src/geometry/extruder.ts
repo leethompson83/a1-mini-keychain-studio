@@ -91,32 +91,44 @@ function extrudeRegions(
   const shapes = regionsToShapes(regions);
   if (shapes.length === 0) return null;
 
-  const bevel = Math.min(topBevelMm, depth * 0.35, 0.35);
-  const useBevel = bevel >= 0.04;
+  const bevel = Math.min(topBevelMm, 0.26);
+  const useTopBevelCap = bevel >= 0.06 && depth >= bevel * 2.4 + 0.2;
 
-  const rawDepth = useBevel ? Math.max(0.05, depth - bevel) : depth;
-  const geo = new THREE.ExtrudeGeometry(shapes, {
-    depth: rawDepth,
-    bevelEnabled: useBevel,
-    bevelThickness: useBevel ? bevel : 0,
-    bevelSize: useBevel ? bevel * 0.78 : 0,
-    bevelOffset: useBevel ? -bevel * 0.78 : 0,
-    bevelSegments: useBevel ? 3 : 1,
-    curveSegments: 8,
-  });
-
-  if (useBevel) {
-    const pos = geo.attributes.position;
-    for (let i = 0; i < pos.count; i++) {
-      if (pos.getZ(i) < 0) pos.setZ(i, 0);
-    }
-    pos.needsUpdate = true;
+  if (!useTopBevelCap) {
+    const geo = new THREE.ExtrudeGeometry(shapes, {
+      depth,
+      bevelEnabled: false,
+      curveSegments: 8,
+    });
+    geo.translate(0, 0, zStart);
+    const clean = normalizeGeometry(geo);
+    geo.dispose();
+    return clean;
   }
 
-  geo.translate(0, 0, zStart);
-  const clean = normalizeGeometry(geo);
-  geo.dispose();
-  return clean;
+  const lower = new THREE.ExtrudeGeometry(shapes, {
+    depth: depth - bevel + 0.03,
+    bevelEnabled: false,
+    curveSegments: 8,
+  });
+  lower.translate(0, 0, zStart);
+
+  const capCore = 0.06;
+  const cap = new THREE.ExtrudeGeometry(shapes, {
+    depth: capCore,
+    bevelEnabled: true,
+    bevelThickness: bevel,
+    bevelSize: bevel * 0.65,
+    bevelOffset: -bevel * 0.65,
+    bevelSegments: 2,
+    curveSegments: 8,
+  });
+  cap.translate(0, 0, zStart + depth - bevel - capCore);
+
+  const merged = safeMerge([normalizeGeometry(lower), normalizeGeometry(cap)]);
+  lower.dispose();
+  cap.dispose();
+  return merged;
 }
 
 export function extrudeKeychainModel(
@@ -147,8 +159,12 @@ export function extrudeKeychainModel(
   const previewEpsilon = options?.forExport ? 0 : 0.025;
 
   const baseParts: Array<THREE.BufferGeometry | null> = [];
-  const baseBevel = design.bevelEnabled ? 0.28 : 0;
-  const textBevel = design.bevelEnabled && design.textStyle === 'raised' ? 0.16 : 0;
+  const baseBevel = design.bevelEnabled ? 0.24 : 0;
+  // Never bevel 1mm QR code squares so every module stays razor-sharp and 100% manifold for scanning
+  const textBevel =
+    design.bevelEnabled && design.textStyle === 'raised' && design.templateId !== 'logo_qr'
+      ? 0.14
+      : 0;
 
   if (design.textStyle === 'raised') {
     if (hasBack && backD > 0) {

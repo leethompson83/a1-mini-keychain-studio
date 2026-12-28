@@ -334,8 +334,10 @@ export function Sidebar({
                     <span>Flat Print View</span>
                   </label>
                 </div>
-                <div className="text-[10px] text-emerald-800">
-                  Tip: .3MF &amp; .STL exports automatically lay housing + keycaps flat on the bed.
+                <div className="text-[10px] leading-snug text-emerald-800">
+                  Flat Print View &amp; .3MF/.STL exports place keycaps <strong>face-down</strong>{' '}
+                  on the PEI plate (zero supports, zero floating MX stems, textured top finish, and
+                  minimal AMS filament swaps!).
                 </div>
               </div>
             )}
