@@ -563,11 +563,17 @@ export function buildClickerMechanical(
   const housingChamfers: HousingChamferSpec[] = [];
   const printFlat = forExport || design.clickerPrintFlat;
 
+  // Real Cherry MX switch dimensions (support-free outward-stepping closed-bottom housing!):
+  // - Z = 0.0 .. 1.4 mm : 100% SOLID CLOSED BOTTOM FLOOR (no exposed pins!)
+  // - Z = 1.4 .. 4.8 mm : 11.2 x 11.2 mm center pin/peg relief pit (3.4 mm deep clears 3.3 mm MX pins & peg)
+  //                       surrounded by solid internal ledges supporting the flat bottom of the MX switch body!
+  // - Z = 4.8 .. 9.8 mm : 14.0 x 14.0 mm precision MX switch socket well (5.0 mm tall matches MX lower body!)
+  // - Z = 9.8 .. 14.0 mm: Outer protective bezel rim (switch mounting flange sits solidly on the Z=9.8 mm shelf!)
   const PITCH = 19.05; // Standard 1U Cherry MX switch spacing (mm)
-  const HOUSING_H = 12.2;
-  const PLATE_THICK = 1.5; // Exact 1.5 mm MX switch snap-in clip plate thickness
-  const CHAMFER_H = 1.25; // 45-degree inner transition chamfer (eliminates 90° overhang!)
-  const BEZEL_LIP_H = 2.6;
+  const FLOOR_H = 1.4;
+  const PIN_PIT_TOP_Z = 4.8; // 3.4 mm deep pin/center-peg relief pit
+  const FLANGE_SHELF_Z = 9.8; // 5.0 mm deep 14.0x14.0 mm MX switch body socket
+  const BEZEL_TOP_Z = 14.0; // 4.2 mm tall protective outer collar framing keycaps
 
   if (design.clickerMode === 'row') {
     const keys = parseClickerKeyLabels(name);
@@ -585,71 +591,58 @@ export function buildClickerMechanical(
     const centeredOuterEyelet = translatePaths(outerWithEyelet, shiftX, shiftY);
 
     const keyCentersX: number[] = [];
-    const cavityHoles: Point2D[][] = [];
-    const mxPlateHoles: Point2D[][] = [];
+    const pinReliefPits: Point2D[][] = [];
+    const mxSwitchWells: Point2D[][] = [];
 
     for (let i = 0; i < numKeys; i++) {
       const kx = (i - (numKeys - 1) / 2) * PITCH + shiftX;
       keyCentersX.push(kx);
-      cavityHoles.push(makeRoundedRect(16.2, 16.4, 0.8, kx, shiftY, 4));
-      mxPlateHoles.push(makeRoundedRect(14.0, 14.0, 0.3, kx, shiftY, 3));
-
-      // 45° self-supporting inner chamfer leading smoothly into the 14.0x14.0 mm MX clip plate!
-      housingChamfers.push({
-        cx: kx,
-        cy: shiftY,
-        zBottom: HOUSING_H - PLATE_THICK - CHAMFER_H - 0.02,
-        height: CHAMFER_H + 0.06,
-        outerW: 18.4,
-        outerH: 18.8,
-        outerR: 1.0,
-        botHoleW: 16.2,
-        botHoleH: 16.4,
-        topHoleW: 14.0,
-        topHoleH: 14.0,
-      });
+      // 11.2 x 11.2 mm center pit clears the 4 mm center peg + 2 copper pins while leaving 1.4 mm support ledges around the rim!
+      pinReliefPits.push(makeRoundedRect(11.2, 11.2, 1.0, kx, shiftY, 4));
+      // Exact 14.0 x 14.0 mm snug MX switch body socket (5.0 mm deep right up to the switch mounting flange!)
+      mxSwitchWells.push(makeRoundedRect(14.0, 14.0, 0.35, kx, shiftY, 3));
     }
 
-    // 1. Lower housing walls + fused keyring eyelet (Z = 0 .. 4.4 mm)
+    // 1. SOLID CLOSED BOTTOM FLOOR + fused keyring eyelet (Z = 0.0 .. 1.4 mm)
     slabs.push({
       part: 'base',
-      regions: pathsToRegions(diffPaths(centeredOuterEyelet, toPaths(cavityHoles))),
+      regions: pathsToRegions(centeredOuterEyelet),
       zStart: 0,
-      depth: 4.4,
+      depth: FLOOR_H,
     });
 
-    // 2. Upper housing walls below chamfered ledge (Z = 4.38 .. HOUSING_H - PLATE_THICK)
+    // 2. Pin-relief pit & internal MX switch-body support ledges + eyelet wall (Z = 1.4 .. 4.8 mm)
     slabs.push({
       part: 'base',
-      regions: pathsToRegions(diffPaths(centeredOuter, toPaths(cavityHoles))),
-      zStart: 4.38,
-      depth: HOUSING_H - PLATE_THICK - 4.38,
+      regions: pathsToRegions(diffPaths(centeredOuterEyelet, toPaths(pinReliefPits))),
+      zStart: FLOOR_H - 0.02,
+      depth: PIN_PIT_TOP_Z - FLOOR_H + 0.02,
     });
 
-    // 3. Exact 1.5 mm MX switch snap-in plate (Z = HOUSING_H - PLATE_THICK .. HOUSING_H)
+    // 3. Precision 14.0 x 14.0 mm MX switch socket walls (Z = 4.8 .. 9.8 mm, flange rests solidly on Z = 9.8!)
     slabs.push({
       part: 'base',
-      regions: pathsToRegions(diffPaths(centeredOuter, toPaths(mxPlateHoles))),
-      zStart: HOUSING_H - PLATE_THICK - 0.02,
-      depth: PLATE_THICK + 0.02,
+      regions: pathsToRegions(diffPaths(centeredOuter, toPaths(mxSwitchWells))),
+      zStart: PIN_PIT_TOP_Z - 0.02,
+      depth: FLANGE_SHELF_Z - PIN_PIT_TOP_Z + 0.02,
     });
 
-    // 4. Raised outer bezel rim framing the keycaps (Z = HOUSING_H .. HOUSING_H + BEZEL_LIP_H)
+    // 4. Outer protective bezel collar rim around the keycaps (Z = 9.8 .. 14.0 mm)
     const bezelInner = toPaths([
-      makeRoundedRect(numKeys * PITCH + 0.8, 19.6, 2.2, shiftX, shiftY, 8),
+      makeRoundedRect(numKeys * PITCH + 0.6, 19.6, 2.2, shiftX, shiftY, 8),
     ]);
     slabs.push({
       part: 'base',
       regions: pathsToRegions(diffPaths(centeredOuter, bezelInner)),
-      zStart: HOUSING_H - 0.02,
-      depth: BEZEL_LIP_H + 0.02,
+      zStart: FLANGE_SHELF_Z - 0.02,
+      depth: BEZEL_TOP_Z - FLANGE_SHELF_Z + 0.02,
       bevelMm: 0.22,
     });
 
     // 5. Smooth-Walled Tapered 3D MX Keycaps + Multi-Color Legends!
     const capH = 8.2;
     const capYOffset = printFlat ? -(caseH / 2 + 14.5) : 0;
-    const capZBottom = printFlat ? 0 : HOUSING_H - 0.4;
+    const capZBottom = printFlat ? 0 : FLANGE_SHELF_Z + 1.0;
 
     let minX = getPathsBounds(centeredOuterEyelet).minX;
     let maxX = getPathsBounds(centeredOuterEyelet).maxX;
@@ -664,7 +657,6 @@ export function buildClickerMechanical(
 
       const fit = fitTextPaths(frontFont, label, label.length === 1 ? 10.2 : 6.8, 10.6, 9.6);
       minAuto = Math.min(minAuto, fit.scaleRatio);
-      // When printing face-down on Z=0, mirror Y so flipping the keycap upright makes the letter read right-side-up!
       const orientedLegend = printFlat ? scalePaths(fit.paths, 1, -1) : fit.paths;
       const placedLegend = translatePaths(orientedLegend, kx, ky);
       const legendRegions = pathsToRegions(placedLegend);
@@ -685,7 +677,6 @@ export function buildClickerMechanical(
 
       if (legendRegions.length > 0) {
         if (printFlat) {
-          // Sits 100% FLAT on PEI plate (Z = 0 .. 0.65 mm) -> ZERO floating regions + minimal AMS swaps!
           slabs.push({
             part: 'frontText',
             regions: legendRegions,
@@ -726,14 +717,14 @@ export function buildClickerMechanical(
       housingChamfers,
       bounds: printFlat ? fullPrintBounds : assembledBounds,
       printBounds: fullPrintBounds,
-      baseAreaMm2: caseW * caseH * 0.55,
+      baseAreaMm2: caseW * caseH * 0.72,
       frontAreaMm2: numKeys * 35,
       accentAreaMm2: numKeys * 220,
       autoFitScale: minAuto,
     };
   }
 
-  // ---- Mode B: Picture / Shape Clicker (Single MX Housing + Shaped Keycap, Face-Down on Export!) ----
+  // ---- Mode B: Picture / Shape Clicker (Closed-Bottom MX Housing + Face-Down Shaped Keycap!) ----
   const shapeIcon = design.clickerPictureIcon === 'none' ? 'heart' : design.clickerPictureIcon;
   const rawIcon =
     design.customSvg && design.customSvg.content
@@ -761,55 +752,44 @@ export function buildClickerMechanical(
   const cHousingEyelet = translatePaths(housingEyelet, sx, sy);
   const cBezelOpen = translatePaths(bezelOpening, sx, sy);
 
-  const cavity = toPaths([makeRoundedRect(16.2, 16.2, 0.8, sx, sy, 4)]);
-  const mxHole = toPaths([makeRoundedRect(14.0, 14.0, 0.3, sx, sy, 3)]);
+  const pinReliefPit = toPaths([makeRoundedRect(11.2, 11.2, 1.0, sx, sy, 4)]);
+  const mxSwitchWell = toPaths([makeRoundedRect(14.0, 14.0, 0.35, sx, sy, 3)]);
 
-  // Self-supporting 45° chamfer inside single-key housing
-  housingChamfers.push({
-    cx: sx,
-    cy: sy,
-    zBottom: HOUSING_H - PLATE_THICK - CHAMFER_H - 0.02,
-    height: CHAMFER_H + 0.06,
-    outerW: 18.6,
-    outerH: 18.6,
-    outerR: 1.0,
-    botHoleW: 16.2,
-    botHoleH: 16.2,
-    topHoleW: 14.0,
-    topHoleH: 14.0,
-  });
-
+  // 1. Solid closed bottom floor + eyelet (Z = 0.0 .. 1.4 mm)
   slabs.push({
     part: 'base',
-    regions: pathsToRegions(diffPaths(cHousingEyelet, cavity)),
+    regions: pathsToRegions(cHousingEyelet),
     zStart: 0,
-    depth: 4.4,
+    depth: FLOOR_H,
   });
+  // 2. Pin-relief pit & internal switch-body support ledges + eyelet wall (Z = 1.4 .. 4.8 mm)
   slabs.push({
     part: 'base',
-    regions: pathsToRegions(diffPaths(cHousing, cavity)),
-    zStart: 4.38,
-    depth: HOUSING_H - PLATE_THICK - 4.38,
+    regions: pathsToRegions(diffPaths(cHousingEyelet, pinReliefPit)),
+    zStart: FLOOR_H - 0.02,
+    depth: PIN_PIT_TOP_Z - FLOOR_H + 0.02,
   });
+  // 3. Precision 14.0 x 14.0 mm MX switch socket walls (Z = 4.8 .. 9.8 mm)
   slabs.push({
     part: 'base',
-    regions: pathsToRegions(diffPaths(cHousing, mxHole)),
-    zStart: HOUSING_H - PLATE_THICK - 0.02,
-    depth: PLATE_THICK + 0.02,
+    regions: pathsToRegions(diffPaths(cHousing, mxSwitchWell)),
+    zStart: PIN_PIT_TOP_Z - 0.02,
+    depth: FLANGE_SHELF_Z - PIN_PIT_TOP_Z + 0.02,
   });
+  // 4. Outer protective bezel collar rim (Z = 9.8 .. 14.0 mm)
   slabs.push({
     part: 'base',
     regions: pathsToRegions(diffPaths(cHousing, cBezelOpen)),
-    zStart: HOUSING_H - 0.02,
-    depth: BEZEL_LIP_H + 0.02,
+    zStart: FLANGE_SHELF_Z - 0.02,
+    depth: BEZEL_TOP_Z - FLANGE_SHELF_Z + 0.02,
     bevelMm: 0.22,
   });
 
-  // Shaped Picture Keycap: flips FACE-DOWN on Z = 0 when printing flat so MX cross-stem grows UPWARD with ZERO floating regions!
+  // Shaped Picture Keycap: flips FACE-DOWN on Z = 0 when printing flat so MX cross-stem grows UPWARD!
   const capH = 7.4;
   const capShiftX = sx + (printFlat ? hb.width / 2 + 16 : 0);
   const capShiftY = sy;
-  const capZ0 = printFlat ? 0 : HOUSING_H - 0.3;
+  const capZ0 = printFlat ? 0 : FLANGE_SHELF_Z + 1.0;
 
   const orientedOuter = printFlat ? scalePaths(capOuter, 1, -1) : capOuter;
   const orientedIcon = printFlat ? scalePaths(iconCentered, 1, -1) : iconCentered;
@@ -829,7 +809,6 @@ export function buildClickerMechanical(
   const mxStemRegions = pathsToRegions(diffPaths(stemOut, stemX));
 
   if (printFlat) {
-    // Face-down on PEI plate: colored picture + white rim sit flat at Z = 0 .. 0.65 mm!
     slabs.push({
       part: 'accent',
       regions: pathsToRegions(capTopRim),
@@ -842,21 +821,18 @@ export function buildClickerMechanical(
       zStart: 0,
       depth: 0.65,
     });
-    // Solid backing roof above graphic (Z = 0.63 .. 1.60 mm)
     slabs.push({
       part: 'accent',
       regions: pathsToRegions(placedCapOuter),
       zStart: 0.63,
       depth: 0.97,
     });
-    // Hollow skirt walls growing UPWARD from solid roof (Z = 1.56 .. capH)
     slabs.push({
       part: 'accent',
       regions: pathsToRegions(placedCapHollow),
       zStart: 1.56,
       depth: capH - 1.56,
     });
-    // MX Cross-Stem (+) growing STRAIGHT UPWARD from solid roof (ZERO floating regions!)
     slabs.push({
       part: 'accent',
       regions: mxStemRegions,
@@ -915,7 +891,7 @@ export function buildClickerMechanical(
     housingChamfers,
     bounds: printFlat ? printBounds : assembledBounds,
     printBounds,
-    baseAreaMm2: 450,
+    baseAreaMm2: 520,
     frontAreaMm2: 260,
     accentAreaMm2: 320,
     autoFitScale: 1.0,
