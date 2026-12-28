@@ -100,10 +100,11 @@ function TemplateGlyph({ id, active }: { id: TemplateId; active: boolean }) {
       )}
       {id === 'spinner' && (
         <>
-          <circle cx="20" cy="16" r="10" fill={fill} stroke={stroke} strokeWidth="1.7" />
-          <circle cx="20" cy="6" r="3" fill={fill} stroke={stroke} strokeWidth="1.4" />
-          <circle cx="11.5" cy="21" r="3" fill={fill} stroke={stroke} strokeWidth="1.4" />
-          <circle cx="28.5" cy="21" r="3" fill={fill} stroke={stroke} strokeWidth="1.4" />
+          <circle cx="20" cy="4.5" r="2.2" stroke={stroke} strokeWidth="1.4" />
+          <circle cx="20" cy="17.5" r="10.5" fill={fill} stroke={stroke} strokeWidth="1.8" />
+          <circle cx="20" cy="17.5" r="7.2" fill="#ffffff" stroke={stroke} strokeWidth="1.3" />
+          <line x1="9.5" y1="17.5" x2="12.8" y2="17.5" stroke={stroke} strokeWidth="1.6" />
+          <line x1="27.2" y1="17.5" x2="30.5" y2="17.5" stroke={stroke} strokeWidth="1.6" />
         </>
       )}
       {id === 'kimono' && (
@@ -114,9 +115,11 @@ function TemplateGlyph({ id, active }: { id: TemplateId; active: boolean }) {
       )}
       {id === 'clicker' && (
         <>
-          <rect x="10" y="3" width="20" height="26" rx="4" fill={fill} stroke={stroke} strokeWidth="1.7" />
-          <rect x="14.5" y="7" width="11" height="11" rx="1" fill="#ffffff" stroke={stroke} strokeWidth="1.6" />
-          <line x1="14" y1="23.5" x2="26" y2="23.5" stroke={stroke} strokeWidth="2" strokeLinecap="round" />
+          <circle cx="4.5" cy="16" r="2.2" stroke={stroke} strokeWidth="1.4" />
+          <rect x="7" y="9" width="29" height="14" rx="3" fill={fill} stroke={stroke} strokeWidth="1.7" />
+          <rect x="10" y="12" width="6.5" height="8" rx="1.2" fill="#ffffff" stroke={stroke} strokeWidth="1.2" />
+          <rect x="18.2" y="12" width="6.5" height="8" rx="1.2" fill="#ffffff" stroke={stroke} strokeWidth="1.2" />
+          <rect x="26.5" y="12" width="6.5" height="8" rx="1.2" fill="#ffffff" stroke={stroke} strokeWidth="1.2" />
         </>
       )}
     </svg>

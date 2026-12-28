@@ -91,7 +91,7 @@ export function downloadBatchStl(
   } else if (part === 'back') {
     target = batch.backText;
   } else {
-    const parts = [batch.base, batch.frontText, batch.backText].filter(
+    const parts = [batch.base, batch.frontText, batch.backText, batch.accent].filter(
       (g): g is THREE.BufferGeometry => !!g && g.attributes.position.count > 0,
     );
     if (parts.length === 1) {

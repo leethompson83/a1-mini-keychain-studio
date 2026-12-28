@@ -7,19 +7,23 @@ import {
   makeBadgePolygon,
   makeChristmasBaublePolygons,
   makeCircle,
-  makeClickerPolygons,
   makeFootballJerseyBase,
   makeHeartPolygon,
   makeInitialV2Polygons,
   makeKimonoBase,
   makePetBonePolygons,
   makeRoundedRect,
-  makeSpinnerPolygons,
   makeWavePolygon,
   TEMPLATE_MAP,
   type Point2D,
 } from '../data/templates';
 import { parseBackTexts, parseBatchNames, type StudioDesignState } from '../store/useStudioStore';
+import {
+  buildArticulatedMechanical,
+  buildClickerMechanical,
+  buildSpinnerMechanical,
+  type MechanicalAssemblyPlan,
+} from './mechanicalBuilder';
 
 /** Clipper integer precision: 1000 units = 1 mm (1 micrometer resolution) */
 const SCALE = 1000;
@@ -40,10 +44,17 @@ export interface Bounds2D {
   cy: number;
 }
 
+export interface QrDiagnosticInfo {
+  moduleCount: number;
+  moduleMm: number;
+  qrSizeMm: number;
+  invertedForContrast: boolean;
+}
+
 export interface KeychainVectorModel {
   name: string;
   backText: string;
-  /** Full base silhouette (already unioned with eyelet & subtracted eyelet/MX/articulated holes) */
+  /** Full base silhouette (already unioned with eyelet & subtracted cutouts) */
   baseRegions: PolygonRegion[];
   /** Base silhouette minus frontText (used for top collar in Inlay & Engraved modes) */
   baseMinusFrontRegions: PolygonRegion[];
@@ -53,12 +64,17 @@ export interface KeychainVectorModel {
   frontRegions: PolygonRegion[];
   /** Optional recessed/flush back bed-side inlay text polygons */
   backRegions: PolygonRegion[];
-  /** Bounding box of the complete keychain (including eyelet & dangle charms) in mm */
+  /** Present for true 3D mechanical templates (Clicker, Spinner, Articulated) */
+  mechanicalPlan?: MechanicalAssemblyPlan;
+  /** Live QR code scannability diagnostics when Logo / QR Code template is active */
+  qrInfo?: QrDiagnosticInfo;
+  /** Bounding box of the complete keychain in mm */
   bounds: Bounds2D;
   /** Approximate 2D surface areas in mm^2 for accurate PLA mass estimation */
   baseAreaMm2: number;
   frontAreaMm2: number;
   backAreaMm2: number;
+  accentAreaMm2: number;
   /** Applied auto-fit scale ratio (1.0 = no shrink needed) */
   autoFitScale: number;
 }
@@ -69,6 +85,8 @@ export interface PlacedBatchItem {
   /** Center offset in mm on the 180 x 180 mm A1 Mini build plate (origin = plate center) */
   offsetX: number;
   offsetY: number;
+  /** True when the optimal packer rotated this item 90 degrees CCW on the plate */
+  rotated90: boolean;
 }
 
 export interface BatchLayoutResult {
@@ -77,17 +95,21 @@ export interface BatchLayoutResult {
   totalHeightMm: number;
   fitsA1Mini: boolean;
   bedLimitMm: number;
+  /** Maximum number of items of the current keychain size that fit cleanly on the 180x180mm A1 Mini plate */
+  maxFitOnPlate: number;
+  /** True if the smart auto-packer rotated items 90° to fit more cleanly */
+  usedRotation90: boolean;
 }
 
 // ============================================================================
-// Low-level Clipper helpers (battle-tested clipper-lib)
+// Low-level Clipper helpers (exported for mechanicalBuilder.ts)
 // ============================================================================
 
 type FillType = number;
 const FILL_NONZERO = ClipperLib.PolyFillType.pftNonZero;
 const FILL_EVENODD = ClipperLib.PolyFillType.pftEvenOdd;
 
-function toPath(pts: Point2D[]): IntPoint[] {
+export function toPath(pts: Point2D[]): IntPoint[] {
   const path: IntPoint[] = [];
   for (let i = 0; i < pts.length; i++) {
     path.push({ X: Math.round(pts[i].x * SCALE), Y: Math.round(pts[i].y * SCALE) });
@@ -95,7 +117,7 @@ function toPath(pts: Point2D[]): IntPoint[] {
   return path;
 }
 
-function toPaths(polys: Point2D[][]): Paths {
+export function toPaths(polys: Point2D[][]): Paths {
   const paths: Paths = [];
   for (const poly of polys) {
     if (poly.length >= 3) {
@@ -105,7 +127,7 @@ function toPaths(polys: Point2D[][]): Paths {
   return paths;
 }
 
-function fromPath(path: IntPoint[]): Point2D[] {
+export function fromPath(path: IntPoint[]): Point2D[] {
   const pts: Point2D[] = [];
   for (let i = 0; i < path.length; i++) {
     pts.push({ x: path[i].X / SCALE, y: path[i].Y / SCALE });
@@ -113,7 +135,7 @@ function fromPath(path: IntPoint[]): Point2D[] {
   return pts;
 }
 
-function fromPaths(paths: Paths): Point2D[][] {
+export function fromPaths(paths: Paths): Point2D[][] {
   const result: Point2D[][] = [];
   for (let i = 0; i < paths.length; i++) {
     if (paths[i].length >= 3) {
@@ -123,18 +145,31 @@ function fromPaths(paths: Paths): Point2D[][] {
   return result;
 }
 
-function translatePaths(paths: Paths, dxMm: number, dyMm: number): Paths {
+export function translatePaths(paths: Paths, dxMm: number, dyMm: number): Paths {
   const dx = Math.round(dxMm * SCALE);
   const dy = Math.round(dyMm * SCALE);
   return paths.map((p) => p.map((pt) => ({ X: pt.X + dx, Y: pt.Y + dy })));
 }
 
-function scalePaths(paths: Paths, sx: number, sy: number = sx): Paths {
+export function scalePaths(paths: Paths, sx: number, sy: number = sx): Paths {
   const flippedWinding = sx * sy < 0;
   return paths.map((p) => {
     const mapped = p.map((pt) => ({ X: Math.round(pt.X * sx), Y: Math.round(pt.Y * sy) }));
     return flippedWinding ? mapped.reverse() : mapped;
   });
+}
+
+export function rotatePaths(paths: Paths, angleDeg: number): Paths {
+  if (Math.abs(angleDeg) < 0.01) return paths;
+  const rad = (angleDeg * Math.PI) / 180;
+  const c = Math.cos(rad);
+  const s = Math.sin(rad);
+  return paths.map((p) =>
+    p.map((pt) => ({
+      X: Math.round(pt.X * c - pt.Y * s),
+      Y: Math.round(pt.X * s + pt.Y * c),
+    })),
+  );
 }
 
 function execClip(
@@ -155,7 +190,7 @@ function execClip(
   return sol;
 }
 
-function unionPaths(a: Paths, b?: Paths, fillType: FillType = FILL_NONZERO): Paths {
+export function unionPaths(a: Paths, b?: Paths, fillType: FillType = FILL_NONZERO): Paths {
   const hasA = a.length > 0;
   const hasB = !!b && b.length > 0;
   if (!hasA && !hasB) return [];
@@ -164,20 +199,19 @@ function unionPaths(a: Paths, b?: Paths, fillType: FillType = FILL_NONZERO): Pat
   return execClip(ClipperLib.ClipType.ctUnion, a, b, fillType);
 }
 
-function diffPaths(subject: Paths, clip: Paths, fillType: FillType = FILL_NONZERO): Paths {
+export function diffPaths(subject: Paths, clip: Paths, fillType: FillType = FILL_NONZERO): Paths {
   if (subject.length === 0) return [];
   if (clip.length === 0) return unionPaths(subject, undefined, fillType);
   return execClip(ClipperLib.ClipType.ctDifference, subject, clip, fillType);
 }
 
-function intersectPaths(subject: Paths, clip: Paths, fillType: FillType = FILL_NONZERO): Paths {
+export function intersectPaths(subject: Paths, clip: Paths, fillType: FillType = FILL_NONZERO): Paths {
   if (subject.length === 0 || clip.length === 0) return [];
   return execClip(ClipperLib.ClipType.ctIntersection, subject, clip, fillType);
 }
 
-function inflatePathsRound(paths: Paths, deltaMm: number, arcTolMm = 0.025): Paths {
+export function inflatePathsRound(paths: Paths, deltaMm: number, arcTolMm = 0.025): Paths {
   if (paths.length === 0) return [];
-  // Normalize winding via union before offsetting so positive delta ALWAYS expands outward
   const clean = unionPaths(paths, undefined, FILL_NONZERO);
   if (clean.length === 0) return [];
   if (Math.abs(deltaMm) < 1e-4) return clean;
@@ -210,7 +244,6 @@ function polyTreeToRegions(tree: PolyTree): PolygonRegion[] {
       if (hContour && hContour.length >= 3) {
         holes.push(fromPath(hContour));
       }
-      // Solid islands nested inside holes become independent solid regions
       for (const grandChild of child.Childs()) {
         visitSolid(grandChild);
       }
@@ -224,14 +257,14 @@ function polyTreeToRegions(tree: PolyTree): PolygonRegion[] {
   return regions;
 }
 
-function pathsToRegions(paths: Paths, fillType: FillType = FILL_NONZERO): PolygonRegion[] {
+export function pathsToRegions(paths: Paths, fillType: FillType = FILL_NONZERO): PolygonRegion[] {
   if (paths.length === 0) return [];
   const cleaned = ClipperLib.Clipper.CleanPolygons(paths, 0.01 * SCALE);
   const tree = pathsToPolyTree(cleaned.length > 0 ? cleaned : paths, fillType);
   return polyTreeToRegions(tree);
 }
 
-function getPathsBounds(paths: Paths): Bounds2D {
+export function getPathsBounds(paths: Paths): Bounds2D {
   let minX = Infinity;
   let maxX = -Infinity;
   let minY = Infinity;
@@ -290,7 +323,7 @@ function getRegionsAreaMm2(regions: PolygonRegion[]): number {
   return Math.max(0, area);
 }
 
-function makeCapsule(a: Point2D, b: Point2D, radius: number, capSteps = 14): Point2D[] {
+export function makeCapsule(a: Point2D, b: Point2D, radius: number, capSteps = 14): Point2D[] {
   const dx = b.x - a.x;
   const dy = b.y - a.y;
   const len = Math.hypot(dx, dy);
@@ -396,14 +429,13 @@ export function textToPaths(font: opentype.Font, text: string, fontSizeMm: numbe
   const raw = toPaths(contours);
   if (raw.length === 0) return [];
 
-  // Union with NonZero resolves TrueType counters and seamlessly fuses cursive script glyphs
   const unified = unionPaths(raw, undefined, FILL_NONZERO);
   const b = getPathsBounds(unified);
   return translatePaths(unified, -b.cx, -b.cy);
 }
 
 /** Measure and auto-fit text cleanly inside a target box (maxW x maxH mm) */
-function fitTextPaths(
+export function fitTextPaths(
   font: opentype.Font,
   text: string,
   desiredSizeMm: number,
@@ -743,10 +775,10 @@ export function customSvgToPaths(svgContent: string, heightMm: number): Paths {
 }
 
 // ============================================================================
-// Connectivity Bridge (guarantees Bubble & Outline stay ONE solid piece!)
+// Connectivity Bridge & Eyelet Fusion
 // ============================================================================
 
-function ensureSingleConnectedSolid(paths: Paths, bridgeRadiusMm: number): Paths {
+export function ensureSingleConnectedSolid(paths: Paths, bridgeRadiusMm: number): Paths {
   const tree = pathsToPolyTree(paths, FILL_NONZERO);
   const topNodes = tree.Childs();
   if (topNodes.length <= 1) return paths;
@@ -757,7 +789,6 @@ function ensureSingleConnectedSolid(paths: Paths, bridgeRadiusMm: number): Paths
 
   if (comps.length <= 1) return paths;
 
-  // Prim's MST between closest boundary vertices of disconnected components
   const connected = new Set<number>([0]);
   const bridges: Point2D[][] = [];
 
@@ -798,7 +829,6 @@ function ensureSingleConnectedSolid(paths: Paths, bridgeRadiusMm: number): Paths
   return unionPaths(paths, toPaths(bridges), FILL_NONZERO);
 }
 
-/** Remove tiny unwanted interior pinholes inside Bubble base contours */
 function removeSmallHoles(paths: Paths, minHoleAreaMm2: number): Paths {
   const tree = pathsToPolyTree(paths, FILL_NONZERO);
   const kept: Paths = [];
@@ -816,10 +846,6 @@ function removeSmallHoles(paths: Paths, minHoleAreaMm2: number): Paths {
   }
   return kept;
 }
-
-// ============================================================================
-// Guaranteed Zero-Floating-Eyelet Fusion Engine
-// ============================================================================
 
 function findRayAnchorOnBoundary(
   polys: Point2D[][],
@@ -878,14 +904,12 @@ function attachFusedKeyringEyelet(
   const bounds = getPathsBounds(basePaths);
   const polys = fromPaths(basePaths);
 
-  // 1. Find guaranteed contact point A on the actual boundary of basePaths
   let anchor = findRayAnchorOnBoundary(
     polys,
     side,
     side === 'left' || side === 'right' ? bounds.cy : bounds.cx,
   );
 
-  // Fallback to closest-to-center extreme vertex (guaranteed on boundary!)
   if (!anchor) {
     let bestPt: Point2D = { x: bounds.cx, y: bounds.cy };
     let bestScore = -Infinity;
@@ -905,7 +929,6 @@ function attachFusedKeyringEyelet(
     anchor = bestPt;
   }
 
-  // 2. Compute outward unit direction & eyelet center so outer ring overlaps cleanly
   const dir: Point2D =
     side === 'left'
       ? { x: -1, y: 0 }
@@ -915,14 +938,12 @@ function attachFusedKeyringEyelet(
           ? { x: 0, y: 1 }
           : { x: 0, y: -1 };
 
-  // Place eyelet center so the hole sits cleanly outside the letters while outer wall overlaps solidly
   const centerDist = innerR + wall * 0.45;
   const eyeletCenter: Point2D = {
     x: anchor.x + dir.x * centerDist,
     y: anchor.y + dir.y * centerDist,
   };
 
-  // Inward penetration point for the solid connecting neck bridge
   const inwardDepth = Math.min(outerR * 0.85, Math.max(2.6, wall * 1.15));
   const neckEnd: Point2D = {
     x: anchor.x - dir.x * inwardDepth,
@@ -934,48 +955,84 @@ function attachFusedKeyringEyelet(
   const neckBridge = makeCapsule(eyeletCenter, neckEnd, neckRadius, 14);
   const innerHole = makeCircle(eyeletCenter.x, eyeletCenter.y, innerR, 40);
 
-  // Union base + outer ring + neck bridge, then subtract the clean circular key ring hole
   const fused = unionPaths(basePaths, toPaths([outerRing, neckBridge]), FILL_NONZERO);
   const punched = diffPaths(fused, toPaths([innerHole]), FILL_NONZERO);
 
-  // Safety net: ensure eyelet never detached even on extreme edge geometry
   return ensureSingleConnectedSolid(punched, Math.max(1.8, wall * 0.7));
 }
 
 // ============================================================================
-// QR Code Matrix -> Vector Clipper Paths
+// Auto-Contrast Scannable QR Code Matrix Generator (Dark-on-Light Guarantee!)
 // ============================================================================
 
-function buildQrCodePaths(url: string, targetSizeMm: number): Paths {
-  const safeUrl = url.trim() || 'https://bambulab.com';
-  try {
-    const qr = QRCode.create(safeUrl, { errorCorrectionLevel: 'M' });
-    const count = qr.modules.size;
-    const cell = targetSizeMm / count;
-    const pad = Math.min(0.025, cell * 0.04);
-    const origin = -targetSizeMm / 2;
-    const rects: Point2D[][] = [];
+function hexLuminance(hex: string): number {
+  const clean = hex.trim().replace(/^#/, '');
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return 0.5;
+  const r = parseInt(clean.slice(0, 2), 16) / 255;
+  const g = parseInt(clean.slice(2, 4), 16) / 255;
+  const b = parseInt(clean.slice(4, 6), 16) / 255;
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
 
-    for (let r = 0; r < count; r++) {
-      for (let c = 0; c < count; c++) {
-        if (qr.modules.get(r, c)) {
-          const x0 = origin + c * cell - pad;
-          const x1 = origin + (c + 1) * cell + pad;
-          const y1 = -origin - r * cell + pad;
-          const y0 = -origin - (r + 1) * cell - pad;
-          rects.push([
-            { x: x0, y: y0 },
-            { x: x1, y: y0 },
-            { x: x1, y: y1 },
-            { x: x0, y: y1 },
-          ]);
-        }
+function buildSmartQrCodePaths(
+  url: string,
+  targetSizeMm: number,
+  baseColor: string,
+  frontColor: string,
+  rotateDeg: number,
+): { paths: Paths; info: QrDiagnosticInfo } {
+  const safeUrl = url.trim() || 'https://example.com';
+  const qr = QRCode.create(safeUrl, { errorCorrectionLevel: 'M' });
+  const count = qr.modules.size;
+
+  // Always print dark-on-light for phone camera scannability:
+  // If base is darker than front, print the LIGHT squares + 1.5-module quiet zone in frontColor!
+  const invertedForContrast = hexLuminance(baseColor) < hexLuminance(frontColor);
+  const quietModules = invertedForContrast ? 1.5 : 0;
+  const totalGridModules = count + quietModules * 2;
+  const cell = targetSizeMm / totalGridModules;
+  const pad = Math.min(0.02, cell * 0.03);
+  const dataSpan = count * cell;
+  const origin = -dataSpan / 2;
+
+  const darkRects: Point2D[][] = [];
+  for (let r = 0; r < count; r++) {
+    for (let c = 0; c < count; c++) {
+      if (qr.modules.get(r, c)) {
+        const x0 = origin + c * cell - pad;
+        const x1 = origin + (c + 1) * cell + pad;
+        const y1 = -origin - r * cell + pad;
+        const y0 = -origin - (r + 1) * cell - pad;
+        darkRects.push([
+          { x: x0, y: y0 },
+          { x: x1, y: y0 },
+          { x: x1, y: y1 },
+          { x: x0, y: y1 },
+        ]);
       }
     }
-    return unionPaths(toPaths(rects), undefined, FILL_NONZERO);
-  } catch {
-    return [];
   }
+
+  let qrPaths = unionPaths(toPaths(darkRects), undefined, FILL_NONZERO);
+  if (invertedForContrast) {
+    // Full light square plate (including quiet zone) MINUS dark modules -> crisp dark-on-light QR!
+    const lightPlate = toPaths([makeRoundedRect(targetSizeMm, targetSizeMm, 0.8, 0, 0, 4)]);
+    qrPaths = diffPaths(lightPlate, qrPaths);
+  }
+
+  if (Math.abs(rotateDeg) >= 0.5) {
+    qrPaths = rotatePaths(qrPaths, rotateDeg);
+  }
+
+  return {
+    paths: qrPaths,
+    info: {
+      moduleCount: count,
+      moduleMm: cell,
+      qrSizeMm: targetSizeMm,
+      invertedForContrast,
+    },
+  };
 }
 
 // ============================================================================
@@ -988,15 +1045,53 @@ export function buildSingleKeychain(
   backText: string,
   frontFont: opentype.Font,
   backFont: opentype.Font,
+  spinnerNameFont: opentype.Font = frontFont,
+  forExport = false,
 ): KeychainVectorModel {
   const tpl = TEMPLATE_MAP[design.templateId];
   const primaryText = name.trim() || 'ALEX';
   const secondary = (design.secondaryText || tpl.defaultSecondary || '').trim();
 
+  // ---- True 3D Mechanical Templates (Clicker, Spinner, Articulated) ----
+  if (
+    design.templateId === 'clicker' ||
+    design.templateId === 'spinner' ||
+    design.templateId === 'articulated'
+  ) {
+    const plan =
+      design.templateId === 'clicker'
+        ? buildClickerMechanical(design, primaryText, frontFont, forExport)
+        : design.templateId === 'spinner'
+          ? buildSpinnerMechanical(design, primaryText, frontFont, spinnerNameFont, forExport)
+          : buildArticulatedMechanical(design, primaryText, frontFont, forExport);
+
+    // Also synthesize top-down SVG preview regions from plan slabs
+    const baseRegs = plan.slabs.filter((s) => s.part === 'base').flatMap((s) => s.regions);
+    const frontRegs = plan.slabs.filter((s) => s.part === 'frontText').flatMap((s) => s.regions);
+
+    return {
+      name: primaryText,
+      backText,
+      baseRegions: baseRegs,
+      baseMinusFrontRegions: baseRegs,
+      baseMinusBackRegions: baseRegs,
+      frontRegions: frontRegs,
+      backRegions: [],
+      mechanicalPlan: plan,
+      bounds: plan.bounds,
+      baseAreaMm2: plan.baseAreaMm2,
+      frontAreaMm2: plan.frontAreaMm2,
+      backAreaMm2: 0,
+      accentAreaMm2: plan.accentAreaMm2,
+      autoFitScale: plan.autoFitScale,
+    };
+  }
+
   let basePaths: Paths = [];
   let frontPaths: Paths = [];
   let baseCutouts: Paths = [];
   let autoFitScale = 1.0;
+  let qrInfo: QrDiagnosticInfo | undefined;
 
   const iconHeight = Math.max(6, design.textSize * 0.85);
   let leftIconPaths: Paths = [];
@@ -1035,11 +1130,7 @@ export function buildSingleKeychain(
     return translatePaths(combined, -cb.cx, -cb.cy);
   };
 
-  // ==========================================================================
-  // Template-specific CAD Generation (all 17 templates!)
-  // ==========================================================================
-
-  if (design.templateId === 'names' || design.templateId === 'articulated') {
+  if (design.templateId === 'names') {
     const rawText = textToPaths(frontFont, primaryText, design.textSize);
     frontPaths = composeInlineRow(rawText, Math.max(2.0, design.textSize * 0.2));
     const fb = getPathsBounds(frontPaths);
@@ -1069,24 +1160,6 @@ export function buildSingleKeychain(
       const w = fb.width + pad * 2 + 6;
       const h = Math.max(fb.height + pad * 2 + 3.5, 17);
       basePaths = toPaths([makeWavePolygon(w, h)]);
-    }
-
-    if (design.templateId === 'articulated') {
-      const bb = getPathsBounds(basePaths);
-      const segments = Math.max(2, Math.min(5, Math.floor(bb.width / 16)));
-      const slotPolys: Point2D[][] = [];
-      const spineHalf = Math.max(2.6, bb.height * 0.18);
-      for (let i = 1; i < segments; i++) {
-        const sx = bb.minX + (bb.width * i) / segments;
-        const slotW = 1.6;
-        slotPolys.push(
-          makeRoundedRect(slotW, bb.maxY - spineHalf + 4, 0.75, sx, (bb.maxY + spineHalf) / 2 + 2, 4),
-        );
-        slotPolys.push(
-          makeRoundedRect(slotW, spineHalf - bb.minY + 4, 0.75, sx, (bb.minY - spineHalf) / 2 - 2, 4),
-        );
-      }
-      baseCutouts = unionPaths(baseCutouts, toPaths(slotPolys));
     }
   } else if (design.templateId === 'initial_name') {
     const initialChar = primaryText.charAt(0).toUpperCase();
@@ -1276,16 +1349,47 @@ export function buildSingleKeychain(
       unionPaths(unionPaths(placedTitle, placedArtist), unionPaths(scrubberBar, controls)),
     );
   } else if (design.templateId === 'logo_qr') {
-    const w = 44;
-    const h = 52;
-    basePaths = toPaths([makeRoundedRect(w, h, 4.5, 0, 0, 10)]);
+    const pct = Math.max(45, Math.min(88, design.qrSizePct)) / 100;
+    if (design.qrShape === 'circle') {
+      // Round medallion like Screenshot 5! 46 mm diameter fits a crisp ~28–31 mm QR code at 75%!
+      const diam = 46;
+      basePaths = toPaths([makeCircle(0, 0, diam / 2, 72)]);
+      const maxInscribedSquare = diam * 0.707; // 32.5 mm max inside 46 mm circle
+      const qrSizeMm = Math.max(18, Math.min(maxInscribedSquare - 1.2, diam * pct * 0.84));
+      const qrBuilt = buildSmartQrCodePaths(
+        design.qrUrl,
+        qrSizeMm,
+        design.baseColor,
+        design.frontTextColor,
+        design.qrRotateDeg,
+      );
+      qrInfo = qrBuilt.info;
+      frontPaths = qrBuilt.paths;
+    } else {
+      const w = 44;
+      const h = design.qrShowCaption ? 52 : 44;
+      basePaths = toPaths([makeRoundedRect(w, h, 4.5, 0, 0, 10)]);
+      const qrSizeMm = Math.max(20, Math.min(38, w * pct));
+      const qrBuilt = buildSmartQrCodePaths(
+        design.qrUrl,
+        qrSizeMm,
+        design.baseColor,
+        design.frontTextColor,
+        design.qrRotateDeg,
+      );
+      qrInfo = qrBuilt.info;
+      const qrY = design.qrShowCaption ? 4.2 : 0;
+      const placedQr = translatePaths(qrBuilt.paths, 0, qrY);
 
-    const qrPaths = translatePaths(buildQrCodePaths(design.qrUrl, 34), 0, 4.5);
-    const labelFit = fitTextPaths(frontFont, primaryText, Math.min(design.textSize, 7.2), 36, 6.8);
-    autoFitScale = labelFit.scaleRatio;
-    const placedLabel = translatePaths(labelFit.paths, 0, -18.5);
-
-    frontPaths = unionPaths(qrPaths, placedLabel);
+      if (design.qrShowCaption) {
+        const labelFit = fitTextPaths(frontFont, primaryText, Math.min(design.textSize, 7.0), 36, 6.4);
+        autoFitScale = labelFit.scaleRatio;
+        const placedLabel = translatePaths(labelFit.paths, 0, -19.2);
+        frontPaths = unionPaths(placedQr, placedLabel);
+      } else {
+        frontPaths = placedQr;
+      }
+    }
   } else if (design.templateId === 'business_card') {
     const w = 54;
     const h = 32;
@@ -1323,23 +1427,6 @@ export function buildSingleKeychain(
         : translatePaths(iconToPaths('star', 6.8), 0, -11.5);
 
     frontPaths = unionPaths(unionPaths(pocketFrame, topZip), unionPaths(placedName, pocketIcon));
-  } else if (design.templateId === 'spinner') {
-    basePaths = unionPaths(toPaths(makeSpinnerPolygons()));
-
-    const ringOut = toPaths([makeCircle(0, 0, 18.8, 56)]);
-    const ringIn = toPaths([makeCircle(0, 0, 16.8, 56)]);
-    const outerRing = diffPaths(ringOut, ringIn);
-
-    const nameFit = fitTextPaths(frontFont, primaryText, Math.min(design.textSize, 9.5), 29, 10.5);
-    autoFitScale = nameFit.scaleRatio;
-
-    const dots: Point2D[][] = [];
-    for (let i = 0; i < 6; i++) {
-      const a = (i / 6) * Math.PI * 2 + Math.PI / 6;
-      dots.push(makeCircle(Math.cos(a) * 20.5, Math.sin(a) * 20.5, 1.8, 16));
-    }
-
-    frontPaths = unionPaths(outerRing, unionPaths(nameFit.paths, toPaths(dots)));
   } else if (design.templateId === 'kimono') {
     basePaths = toPaths([makeKimonoBase()]);
 
@@ -1363,27 +1450,11 @@ export function buildSingleKeychain(
     const placedName = translatePaths(nameFit.paths, 0, -12.5);
 
     frontPaths = unionPaths(trim, placedName);
-  } else if (design.templateId === 'clicker') {
-    const { outer, mxHole } = makeClickerPolygons();
-    basePaths = toPaths([outer]);
-    baseCutouts = unionPaths(baseCutouts, toPaths([mxHole]));
-
-    const bezelOut = toPaths([makeRoundedRect(18.6, 18.6, 1.5, 0, 6.5, 6)]);
-    const bezelIn = toPaths([makeRoundedRect(15.2, 15.2, 0.6, 0, 6.5, 4)]);
-    const bezel = diffPaths(bezelOut, bezelIn);
-
-    const nameFit = fitTextPaths(frontFont, primaryText, Math.min(design.textSize, 8.2), 26, 8.0);
-    autoFitScale = nameFit.scaleRatio;
-    const placedName = translatePaths(nameFit.paths, 0, -11.5);
-
-    frontPaths = unionPaths(bezel, placedName);
   }
 
-  // Normalize basePaths winding before clipping/cutouts/eyelet
   basePaths = unionPaths(basePaths, undefined, FILL_NONZERO);
   frontPaths = unionPaths(frontPaths, undefined, FILL_NONZERO);
 
-  // Ensure front decorations never spill outside shaped template silhouette
   if (!tpl.usesGenericBase && basePaths.length > 0 && frontPaths.length > 0) {
     const safeInterior = inflatePathsRound(basePaths, -0.4, 0.025);
     if (safeInterior.length > 0) {
@@ -1391,13 +1462,11 @@ export function buildSingleKeychain(
     }
   }
 
-  // Apply template cutouts (MX switch cutout, backpack handle, articulated notches, plate bolts)
   if (baseCutouts.length > 0) {
     basePaths = diffPaths(basePaths, baseCutouts);
     frontPaths = diffPaths(frontPaths, baseCutouts);
   }
 
-  // Attach guaranteed-fused Key Ring Eyelet (Zero Floating Eyelets!)
   if (design.keyringEnabled) {
     basePaths = attachFusedKeyringEyelet(
       basePaths,
@@ -1407,7 +1476,6 @@ export function buildSingleKeychain(
     );
   }
 
-  // Optional Mini Dangle Charms
   if (design.iconPlacement === 'charm') {
     const charmIcons: Array<{ paths: Paths; side: 'left' | 'right' }> = [];
     if (leftIconPaths.length > 0) charmIcons.push({ paths: leftIconPaths, side: 'left' });
@@ -1433,9 +1501,6 @@ export function buildSingleKeychain(
     }
   }
 
-  // ==========================================================================
-  // Back Text (Flush Bed-Side Inlay)
-  // ==========================================================================
   let backPaths: Paths = [];
   if (design.backTextEnabled && backText.trim().length > 0) {
     const rawBack = textToPaths(backFont, backText.trim(), design.backTextSize);
@@ -1455,7 +1520,6 @@ export function buildSingleKeychain(
     }
   }
 
-  // Re-center entire assembly around (0, 0) for clean batch packing
   const totalBounds = getPathsBounds(basePaths);
   basePaths = translatePaths(basePaths, -totalBounds.cx, -totalBounds.cy);
   frontPaths = translatePaths(frontPaths, -totalBounds.cx, -totalBounds.cy);
@@ -1484,82 +1548,242 @@ export function buildSingleKeychain(
     baseMinusBackRegions,
     frontRegions,
     backRegions,
+    qrInfo,
     bounds: finalBounds,
     baseAreaMm2: getRegionsAreaMm2(baseRegions),
     frontAreaMm2: getRegionsAreaMm2(frontRegions),
     backAreaMm2: getRegionsAreaMm2(backRegions),
+    accentAreaMm2: 0,
     autoFitScale,
   };
 }
 
 // ============================================================================
-// Batch Packing on the 180 x 180 mm Bambu Lab A1 Mini Build Plate
+// Smart Optimal 2D Shelf / Bin Packer for 180 x 180 mm Bambu Lab A1 Mini Bed
 // ============================================================================
 
-export function buildBatchModels(
-  design: StudioDesignState,
-  frontFont: opentype.Font,
-  backFont: opentype.Font,
-): BatchLayoutResult {
-  const names = parseBatchNames(design.namesText);
-  const backTexts = parseBackTexts(design.backTextContent, names.length);
+interface PackCandidate {
+  items: PlacedBatchItem[];
+  totalWidthMm: number;
+  totalHeightMm: number;
+  fits: boolean;
+  rotated90: boolean;
+}
 
-  const models = names.map((name, i) =>
-    buildSingleKeychain(design, name, design.backTextEnabled ? backTexts[i] : '', frontFont, backFont),
-  );
+function packShelfLayout(
+  models: KeychainVectorModel[],
+  maxRowWidthMm: number,
+  spacing: number,
+  rotated90: boolean,
+  bedUsableMm: number,
+): PackCandidate {
+  const getDim = (m: KeychainVectorModel) => {
+    const b = m.mechanicalPlan ? m.mechanicalPlan.bounds : m.bounds;
+    return rotated90 ? { w: b.height, h: b.width } : { w: b.width, h: b.height };
+  };
 
-  const cols = Math.max(1, Math.min(6, Math.round(design.batchColumns)));
-  const spacing = Math.max(1, design.batchSpacing);
-  const rows = Math.ceil(models.length / cols);
+  interface ShelfRow {
+    entries: Array<{ index: number; model: KeychainVectorModel; w: number; h: number }>;
+    width: number;
+    height: number;
+  }
 
-  const colWidths = Array<number>(cols).fill(0);
+  const rows: ShelfRow[] = [];
+  let current: ShelfRow = { entries: [], width: 0, height: 0 };
+
+  for (let i = 0; i < models.length; i++) {
+    const m = models[i];
+    const { w, h } = getDim(m);
+    const nextWidth = current.entries.length === 0 ? w : current.width + spacing + w;
+
+    if (current.entries.length > 0 && nextWidth > maxRowWidthMm) {
+      rows.push(current);
+      current = { entries: [{ index: i, model: m, w, h }], width: w, height: h };
+    } else {
+      current.entries.push({ index: i, model: m, w, h });
+      current.width = nextWidth;
+      current.height = Math.max(current.height, h);
+    }
+  }
+  if (current.entries.length > 0) rows.push(current);
+
+  const totalWidthMm = rows.reduce((acc, r) => Math.max(acc, r.width), 0);
+  const totalHeightMm =
+    rows.reduce((acc, r) => acc + r.height, 0) + Math.max(0, rows.length - 1) * spacing;
+
+  const placed: PlacedBatchItem[] = [];
+  let cursorY = totalHeightMm / 2;
+
+  for (const row of rows) {
+    // Center each row horizontally on the A1 Mini build plate for balanced bed heating & looks
+    let cursorX = -row.width / 2;
+    const rowCenterY = cursorY - row.height / 2;
+    for (const entry of row.entries) {
+      placed.push({
+        index: entry.index,
+        model: entry.model,
+        offsetX: cursorX + entry.w / 2,
+        offsetY: rowCenterY,
+        rotated90,
+      });
+      cursorX += entry.w + spacing;
+    }
+    cursorY -= row.height + spacing;
+  }
+
+  return {
+    items: placed,
+    totalWidthMm,
+    totalHeightMm,
+    fits: totalWidthMm <= bedUsableMm && totalHeightMm <= bedUsableMm,
+    rotated90,
+  };
+}
+
+function packFixedColumnsLayout(
+  models: KeychainVectorModel[],
+  cols: number,
+  spacing: number,
+  bedUsableMm: number,
+): PackCandidate {
+  const safeCols = Math.max(1, Math.min(6, Math.round(cols)));
+  const rows = Math.ceil(models.length / safeCols);
+  const colWidths = Array<number>(safeCols).fill(0);
   const rowHeights = Array<number>(rows).fill(0);
 
   models.forEach((m, idx) => {
-    const r = Math.floor(idx / cols);
-    const c = idx % cols;
+    const r = Math.floor(idx / safeCols);
+    const c = idx % safeCols;
     colWidths[c] = Math.max(colWidths[c], m.bounds.width);
     rowHeights[r] = Math.max(rowHeights[r], m.bounds.height);
   });
 
   const totalWidthMm =
-    colWidths.reduce((acc, w) => acc + w, 0) + Math.max(0, cols - 1) * spacing;
+    colWidths.reduce((acc, w) => acc + w, 0) + Math.max(0, safeCols - 1) * spacing;
   const totalHeightMm =
     rowHeights.reduce((acc, h) => acc + h, 0) + Math.max(0, rows - 1) * spacing;
 
   const colCenters: number[] = [];
-  let cursorX = -totalWidthMm / 2;
-  for (let c = 0; c < cols; c++) {
-    colCenters.push(cursorX + colWidths[c] / 2);
-    cursorX += colWidths[c] + spacing;
+  let cx = -totalWidthMm / 2;
+  for (let c = 0; c < safeCols; c++) {
+    colCenters.push(cx + colWidths[c] / 2);
+    cx += colWidths[c] + spacing;
   }
-
   const rowCenters: number[] = [];
-  let cursorY = totalHeightMm / 2;
+  let cy = totalHeightMm / 2;
   for (let r = 0; r < rows; r++) {
-    rowCenters.push(cursorY - rowHeights[r] / 2);
-    cursorY -= rowHeights[r] + spacing;
+    rowCenters.push(cy - rowHeights[r] / 2);
+    cy -= rowHeights[r] + spacing;
   }
 
-  const items: PlacedBatchItem[] = models.map((model, index) => {
-    const r = Math.floor(index / cols);
-    const c = index % cols;
-    return {
-      index,
-      model,
-      offsetX: colCenters[c],
-      offsetY: rowCenters[r],
-    };
-  });
-
-  const bedLimitMm = 180;
-  const fitsA1Mini = totalWidthMm <= bedLimitMm - 2 && totalHeightMm <= bedLimitMm - 2;
+  const items: PlacedBatchItem[] = models.map((model, index) => ({
+    index,
+    model,
+    offsetX: colCenters[index % safeCols],
+    offsetY: rowCenters[Math.floor(index / safeCols)],
+    rotated90: false,
+  }));
 
   return {
     items,
     totalWidthMm,
     totalHeightMm,
-    fitsA1Mini,
+    fits: totalWidthMm <= bedUsableMm && totalHeightMm <= bedUsableMm,
+    rotated90: false,
+  };
+}
+
+export function computeMaxPlateCapacity(
+  itemWidthMm: number,
+  itemHeightMm: number,
+  spacingMm: number,
+  bedUsableMm = 176,
+): number {
+  const w = Math.max(5, itemWidthMm);
+  const h = Math.max(5, itemHeightMm);
+  const s = Math.max(1, spacingMm);
+
+  const cols0 = Math.max(0, Math.floor((bedUsableMm + s) / (w + s)));
+  const rows0 = Math.max(0, Math.floor((bedUsableMm + s) / (h + s)));
+  const cap0 = cols0 * rows0;
+
+  const cols90 = Math.max(0, Math.floor((bedUsableMm + s) / (h + s)));
+  const rows90 = Math.max(0, Math.floor((bedUsableMm + s) / (w + s)));
+  const cap90 = cols90 * rows90;
+
+  return Math.max(1, Math.min(24, Math.max(cap0, cap90)));
+}
+
+export function buildBatchModels(
+  design: StudioDesignState,
+  frontFont: opentype.Font,
+  backFont: opentype.Font,
+  spinnerNameFont: opentype.Font = frontFont,
+  forExport = false,
+): BatchLayoutResult {
+  const names = parseBatchNames(design.namesText);
+  const backTexts = parseBackTexts(design.backTextContent, names.length);
+
+  const models = names.map((name, i) =>
+    buildSingleKeychain(
+      design,
+      name,
+      design.backTextEnabled ? backTexts[i] : '',
+      frontFont,
+      backFont,
+      spinnerNameFont,
+      forExport,
+    ),
+  );
+
+  const spacing = Math.max(1.5, design.batchSpacing);
+  const bedLimitMm = 180;
+  const bedUsableMm = 176;
+
+  // Estimate max capacity based on true flat-on-bed printable footprint on the 180x180mm plate
+  const avgW =
+    models.reduce((acc, m) => acc + (m.mechanicalPlan ? m.mechanicalPlan.printBounds.width : m.bounds.width), 0) /
+    Math.max(1, models.length);
+  const avgH =
+    models.reduce((acc, m) => acc + (m.mechanicalPlan ? m.mechanicalPlan.printBounds.height : m.bounds.height), 0) /
+    Math.max(1, models.length);
+  const maxFitOnPlate = computeMaxPlateCapacity(avgW, avgH, spacing, bedUsableMm);
+
+  let chosen: PackCandidate;
+
+  if (!design.batchAutoPack || models.length === 1) {
+    chosen = packFixedColumnsLayout(models, design.batchColumns, spacing, bedUsableMm);
+  } else {
+    // Test smart variable-width shelf packing across both 0° and 90° orientations and balanced target widths!
+    const candidates: PackCandidate[] = [];
+    const targetWidths = [bedUsableMm, bedUsableMm * 0.88, bedUsableMm * 0.72, bedUsableMm * 0.56];
+    for (const rot of [false, true]) {
+      for (const tw of targetWidths) {
+        candidates.push(packShelfLayout(models, tw, spacing, rot, bedUsableMm));
+      }
+    }
+    // Score candidates: strongly prefer fitsA1Mini, then prefer 0° if both fit equally well, then minimize bounding box!
+    candidates.sort((a, b) => {
+      if (a.fits !== b.fits) return a.fits ? -1 : 1;
+      const maxA = Math.max(a.totalWidthMm, a.totalHeightMm);
+      const maxB = Math.max(b.totalWidthMm, b.totalHeightMm);
+      const areaA = a.totalWidthMm * a.totalHeightMm;
+      const areaB = b.totalWidthMm * b.totalHeightMm;
+      // Slight preference for unrotated (0°) when both comfortably fit within 6% of each other
+      const scoreA = areaA + maxA * 18 + (a.rotated90 ? 180 : 0);
+      const scoreB = areaB + maxB * 18 + (b.rotated90 ? 180 : 0);
+      return scoreA - scoreB;
+    });
+    chosen = candidates[0];
+  }
+
+  return {
+    items: chosen.items,
+    totalWidthMm: chosen.totalWidthMm,
+    totalHeightMm: chosen.totalHeightMm,
+    fitsA1Mini: chosen.fits,
     bedLimitMm,
+    maxFitOnPlate,
+    usedRotation90: chosen.rotated90,
   };
 }

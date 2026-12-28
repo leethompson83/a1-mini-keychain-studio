@@ -1,29 +1,34 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { StudioDesignState } from '../store/useStudioStore';
+import { extrudeMechanicalPlan } from './mechanicalBuilder';
 import type { KeychainVectorModel, PlacedBatchItem, PolygonRegion } from './vectorBuilder';
 
 export interface ExtrudedKeychainMeshes {
   base: THREE.BufferGeometry | null;
   frontText: THREE.BufferGeometry | null;
   backText: THREE.BufferGeometry | null;
+  /** 3rd filament part for Clicker Keycaps or Spinner Inner Coin */
+  accent: THREE.BufferGeometry | null;
 }
 
 export interface ExtrudedBatchMeshes {
   base: THREE.BufferGeometry | null;
   frontText: THREE.BufferGeometry | null;
   backText: THREE.BufferGeometry | null;
-  /** Per-item geometries for crisp preview or inspection */
+  accent: THREE.BufferGeometry | null;
   items: Array<{
     name: string;
     offsetX: number;
     offsetY: number;
+    rotated90: boolean;
     meshes: ExtrudedKeychainMeshes;
   }>;
   estimatedVolumeMm3: {
     base: number;
     frontText: number;
     backText: number;
+    accent: number;
     total: number;
   };
 }
@@ -56,7 +61,6 @@ function regionsToShapes(regions: PolygonRegion[]): THREE.Shape[] {
 
 function normalizeGeometry(geo: THREE.BufferGeometry): THREE.BufferGeometry {
   const nonIndexed = geo.index ? geo.toNonIndexed() : geo.clone();
-  // Keep only position + normal so mergeGeometries never fails on mismatched attributes
   for (const attr of Object.keys(nonIndexed.attributes)) {
     if (attr !== 'position' && attr !== 'normal') {
       nonIndexed.deleteAttribute(attr);
@@ -77,10 +81,6 @@ function safeMerge(geos: Array<THREE.BufferGeometry | null>): THREE.BufferGeomet
   return merged;
 }
 
-/**
- * Extrude 2D polygon regions from zStart to zStart + depth.
- * When topBevel > 0, adds a smooth chamfer on the top face only (leaving the bottom bed-side flat!).
- */
 function extrudeRegions(
   regions: PolygonRegion[],
   zStart: number,
@@ -94,8 +94,6 @@ function extrudeRegions(
   const bevel = Math.min(topBevelMm, depth * 0.35, 0.35);
   const useBevel = bevel >= 0.04;
 
-  // ExtrudeGeometry applies bevel symmetrically to both Z ends; to keep the bottom bed face 100% flat,
-  // we extrude core height = depth - bevel, then clamp vertices below z=0 up to z=0!
   const rawDepth = useBevel ? Math.max(0.05, depth - bevel) : depth;
   const geo = new THREE.ExtrudeGeometry(shapes, {
     depth: rawDepth,
@@ -108,12 +106,9 @@ function extrudeRegions(
   });
 
   if (useBevel) {
-    // Flatten bottom bevel back to exact z = 0 so the keychain sits 100% flush on the PEI plate
     const pos = geo.attributes.position;
     for (let i = 0; i < pos.count; i++) {
-      if (pos.getZ(i) < 0) {
-        pos.setZ(i, 0);
-      }
+      if (pos.getZ(i) < 0) pos.setZ(i, 0);
     }
     pos.needsUpdate = true;
   }
@@ -124,14 +119,22 @@ function extrudeRegions(
   return clean;
 }
 
-/**
- * Convert a single KeychainVectorModel into separate manifold Base, Front Text, and Back Text geometries.
- */
 export function extrudeKeychainModel(
   model: KeychainVectorModel,
   design: StudioDesignState,
   options?: { forExport?: boolean },
 ): ExtrudedKeychainMeshes {
+  // True 3D Mechanical Assembly path (MX Clicker, Coin Spinner, Articulated Wiggling Letters)
+  if (model.mechanicalPlan) {
+    const mech = extrudeMechanicalPlan(model.mechanicalPlan);
+    return {
+      base: mech.base,
+      frontText: mech.frontText,
+      backText: null,
+      accent: mech.accent,
+    };
+  }
+
   const H = Math.max(1.2, design.baseThickness);
   const D =
     design.textStyle === 'raised'
@@ -141,8 +144,6 @@ export function extrudeKeychainModel(
   const hasBack = design.backTextEnabled && model.backRegions.length > 0;
   const backD = hasBack ? Math.min(Math.max(0.2, design.backTextDepth), Math.max(0.4, H - 0.8)) : 0;
 
-  // Tiny Z offset ONLY for Three.js viewport rendering so flush Inlay / Back Inlay have zero Z-fighting.
-  // Exported STL / 3MF meshes use exact 0.000mm flush Z coordinates.
   const previewEpsilon = options?.forExport ? 0 : 0.025;
 
   const baseParts: Array<THREE.BufferGeometry | null> = [];
@@ -157,7 +158,6 @@ export function extrudeKeychainModel(
       baseParts.push(extrudeRegions(model.baseRegions, 0, H, baseBevel));
     }
   } else {
-    // Inlay or Engraved: recess front text from (H - D) to H
     const topRecessStart = Math.max(backD + 0.2, H - D);
     if (hasBack && backD > 0) {
       baseParts.push(extrudeRegions(model.baseMinusBackRegions, 0, backD, 0));
@@ -179,7 +179,6 @@ export function extrudeKeychainModel(
 
   let frontText: THREE.BufferGeometry | null = null;
   if (design.textStyle === 'raised' && model.frontRegions.length > 0) {
-    // Sink front text 0.05mm into base top when exporting so Bambu Studio bonds them cleanly with zero gap
     const overlap = options?.forExport ? 0.04 : 0;
     frontText = extrudeRegions(model.frontRegions, H - overlap, D + overlap, textBevel);
   } else if (design.textStyle === 'inlay' && model.frontRegions.length > 0) {
@@ -194,20 +193,12 @@ export function extrudeKeychainModel(
 
   let backText: THREE.BufferGeometry | null = null;
   if (hasBack && backD > 0) {
-    backText = extrudeRegions(
-      model.backRegions,
-      -previewEpsilon,
-      backD + previewEpsilon,
-      0,
-    );
+    backText = extrudeRegions(model.backRegions, -previewEpsilon, backD + previewEpsilon, 0);
   }
 
-  return { base, frontText, backText };
+  return { base, frontText, backText, accent: null };
 }
 
-/**
- * Extrude an entire packed batch grid into both per-item meshes and combined multi-part plate meshes.
- */
 export function extrudeBatchItems(
   items: PlacedBatchItem[],
   design: StudioDesignState,
@@ -216,6 +207,7 @@ export function extrudeBatchItems(
   const baseGeos: Array<THREE.BufferGeometry | null> = [];
   const frontGeos: Array<THREE.BufferGeometry | null> = [];
   const backGeos: Array<THREE.BufferGeometry | null> = [];
+  const accentGeos: Array<THREE.BufferGeometry | null> = [];
 
   const H = Math.max(1.2, design.baseThickness);
   const D =
@@ -227,38 +219,51 @@ export function extrudeBatchItems(
   let baseVol = 0;
   let frontVol = 0;
   let backVol = 0;
+  let accentVol = 0;
+
+  const transformForPlate = (
+    geo: THREE.BufferGeometry,
+    offsetX: number,
+    offsetY: number,
+    rotated90: boolean,
+  ): THREE.BufferGeometry => {
+    const placed = geo.clone();
+    if (rotated90) placed.rotateZ(Math.PI / 2);
+    placed.translate(offsetX, offsetY, 0);
+    return placed;
+  };
 
   const extrudedItems = items.map((item) => {
     const meshes = extrudeKeychainModel(item.model, design, options);
 
     if (meshes.base) {
-      const placed = meshes.base.clone();
-      placed.translate(item.offsetX, item.offsetY, 0);
-      baseGeos.push(placed);
+      baseGeos.push(transformForPlate(meshes.base, item.offsetX, item.offsetY, item.rotated90));
     }
     if (meshes.frontText) {
-      const placed = meshes.frontText.clone();
-      placed.translate(item.offsetX, item.offsetY, 0);
-      frontGeos.push(placed);
+      frontGeos.push(transformForPlate(meshes.frontText, item.offsetX, item.offsetY, item.rotated90));
     }
     if (meshes.backText) {
-      const placed = meshes.backText.clone();
-      placed.translate(item.offsetX, item.offsetY, 0);
-      backGeos.push(placed);
+      backGeos.push(transformForPlate(meshes.backText, item.offsetX, item.offsetY, item.rotated90));
+    }
+    if (meshes.accent) {
+      accentGeos.push(transformForPlate(meshes.accent, item.offsetX, item.offsetY, item.rotated90));
     }
 
+    const heightMult = design.templateId === 'clicker' ? 9.5 : H;
     const effectiveBaseVol =
-      item.model.baseAreaMm2 * H -
-      (design.textStyle !== 'raised' ? item.model.frontAreaMm2 * D : 0) -
+      item.model.baseAreaMm2 * heightMult -
+      (design.textStyle !== 'raised' && !item.model.mechanicalPlan ? item.model.frontAreaMm2 * D : 0) -
       (design.backTextEnabled ? item.model.backAreaMm2 * backD : 0);
     baseVol += Math.max(0, effectiveBaseVol);
     frontVol += design.textStyle !== 'engraved' ? item.model.frontAreaMm2 * D : 0;
     backVol += design.backTextEnabled ? item.model.backAreaMm2 * backD : 0;
+    accentVol += item.model.accentAreaMm2 * (design.templateId === 'clicker' ? 4.2 : H);
 
     return {
       name: item.model.name,
       offsetX: item.offsetX,
       offsetY: item.offsetY,
+      rotated90: item.rotated90,
       meshes,
     };
   });
@@ -267,12 +272,14 @@ export function extrudeBatchItems(
     base: safeMerge(baseGeos),
     frontText: safeMerge(frontGeos),
     backText: safeMerge(backGeos),
+    accent: safeMerge(accentGeos),
     items: extrudedItems,
     estimatedVolumeMm3: {
       base: baseVol,
       frontText: frontVol,
       backText: backVol,
-      total: baseVol + frontVol + backVol,
+      accent: accentVol,
+      total: baseVol + frontVol + backVol + accentVol,
     },
   };
 }
@@ -282,9 +289,11 @@ export function disposeExtrudedBatch(batch: ExtrudedBatchMeshes | null): void {
   batch.base?.dispose();
   batch.frontText?.dispose();
   batch.backText?.dispose();
+  batch.accent?.dispose();
   for (const item of batch.items) {
     item.meshes.base?.dispose();
     item.meshes.frontText?.dispose();
     item.meshes.backText?.dispose();
+    item.meshes.accent?.dispose();
   }
 }

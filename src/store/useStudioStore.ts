@@ -10,6 +10,9 @@ export type TextStyle = 'raised' | 'inlay' | 'engraved';
 export type KeyringSide = 'left' | 'right' | 'top' | 'bottom';
 export type IconPlacement = 'inline' | 'charm';
 export type CameraPresetId = 'front3d' | 'back' | 'top2d' | 'reset';
+export type ClickerMode = 'row' | 'picture';
+export type SpinnerStyle = 'initial_name' | 'name';
+export type QrBadgeShape = 'circle' | 'square';
 
 export interface CustomSvgAsset {
   name: string;
@@ -44,14 +47,52 @@ export const FILAMENT_SWATCHES: FilamentSwatch[] = [
   { name: 'Mint Pastel', hex: '#34D399' },
 ];
 
+const SAMPLE_CRAFT_FAIR_NAMES = [
+  'ALEX',
+  'MAYA',
+  'LIAM',
+  'CHLOE',
+  'NOAH',
+  'EMMA',
+  'LUCAS',
+  'SOPHIA',
+  'ETHAN',
+  'OLIVIA',
+  'MASON',
+  'AVA',
+  'LOGAN',
+  'MIA',
+  'JACK',
+  'LUNA',
+  'OWEN',
+  'ARIA',
+  'LEVI',
+  'ZOE',
+  'EZRA',
+  'RUBY',
+  'FINN',
+  'LILY',
+];
+
 export interface StudioDesignState {
   // 1. Workflow & Pricing
   workflowMode: WorkflowMode;
   layerHeight: LayerHeight;
   pricing: CraftFairPricing;
 
-  // 2. Template
+  // 2. Template & Template-Specific Mechanical Options
   templateId: TemplateId;
+  clickerMode: ClickerMode;
+  clickerPictureIcon: IconId;
+  clickerKeycapColor: string;
+  clickerPrintFlat: boolean;
+  spinnerStyle: SpinnerStyle;
+  spinnerNameFontId: FontId;
+  spinnerDiscColor: string;
+  qrShape: QrBadgeShape;
+  qrSizePct: number;
+  qrRotateDeg: number;
+  qrShowCaption: boolean;
 
   // 3. Text & Fonts
   namesText: string;
@@ -84,6 +125,7 @@ export interface StudioDesignState {
   customSvg: CustomSvgAsset | null;
 
   // 9. Batch Layout
+  batchAutoPack: boolean;
   batchColumns: number;
   batchSpacing: number;
 
@@ -112,7 +154,7 @@ export interface StudioStore extends StudioDesignState {
   setPricingField: <K extends keyof CraftFairPricing>(key: K, value: number) => void;
   setCameraPreset: (id: CameraPresetId) => void;
   applyHardwarePreset: (preset: 'split_ring' | 'swivel_clasp' | 'ball_chain') => void;
-  applyBatchPreset: (preset: '1x' | '6pack' | '12pack') => void;
+  setBatchCount: (targetCount: number, repeatCurrentName?: boolean) => void;
   exportDesignJson: () => string;
   importDesignJson: (raw: string) => { ok: boolean; error?: string };
   resetDesign: () => void;
@@ -129,10 +171,21 @@ export const DEFAULT_DESIGN_STATE: StudioDesignState = {
   },
 
   templateId: 'names',
+  clickerMode: 'row',
+  clickerPictureIcon: 'heart',
+  clickerKeycapColor: '#F3F4F6',
+  clickerPrintFlat: false,
+  spinnerStyle: 'initial_name',
+  spinnerNameFontId: 'pacifico',
+  spinnerDiscColor: '#E5E7EB',
+  qrShape: 'circle',
+  qrSizePct: 75,
+  qrRotateDeg: 0,
+  qrShowCaption: false,
 
   namesText: 'ALEX',
   secondaryText: '10',
-  qrUrl: 'https://bambulab.com',
+  qrUrl: 'https://example.com',
   fontId: 'fredoka',
 
   textStyle: 'raised',
@@ -154,8 +207,9 @@ export const DEFAULT_DESIGN_STATE: StudioDesignState = {
   iconPlacement: 'inline',
   customSvg: null,
 
+  batchAutoPack: true,
   batchColumns: 2,
-  batchSpacing: 6,
+  batchSpacing: 5,
 
   keyringEnabled: true,
   keyringSide: 'left',
@@ -197,6 +251,17 @@ function extractDesignState(s: StudioStore): StudioDesignState {
     layerHeight: s.layerHeight,
     pricing: { ...s.pricing },
     templateId: s.templateId,
+    clickerMode: s.clickerMode,
+    clickerPictureIcon: s.clickerPictureIcon,
+    clickerKeycapColor: s.clickerKeycapColor,
+    clickerPrintFlat: s.clickerPrintFlat,
+    spinnerStyle: s.spinnerStyle,
+    spinnerNameFontId: s.spinnerNameFontId,
+    spinnerDiscColor: s.spinnerDiscColor,
+    qrShape: s.qrShape,
+    qrSizePct: s.qrSizePct,
+    qrRotateDeg: s.qrRotateDeg,
+    qrShowCaption: s.qrShowCaption,
     namesText: s.namesText,
     secondaryText: s.secondaryText,
     qrUrl: s.qrUrl,
@@ -215,6 +280,7 @@ function extractDesignState(s: StudioStore): StudioDesignState {
     rightIcon: s.rightIcon,
     iconPlacement: s.iconPlacement,
     customSvg: s.customSvg ? { ...s.customSvg } : null,
+    batchAutoPack: s.batchAutoPack,
     batchColumns: s.batchColumns,
     batchSpacing: s.batchSpacing,
     keyringEnabled: s.keyringEnabled,
@@ -251,6 +317,19 @@ export const useStudioStore = create<StudioStore>()(
           if (meta.hasSecondaryText && meta.defaultSecondary !== undefined && !state.secondaryText.trim()) {
             updates.secondaryText = meta.defaultSecondary;
           }
+          // Sensible defaults for mechanical templates so joints have room and legends have crisp contrast
+          if (templateId === 'articulated' && state.baseThickness < 3.6) {
+            updates.baseThickness = 4.2;
+          } else if (templateId === 'spinner') {
+            if (state.baseThickness < 4.2) updates.baseThickness = 5.0;
+            if (state.frontTextColor.toUpperCase() === '#F9FAFB' || state.frontTextColor.toUpperCase() === '#FFFFFF') {
+              updates.frontTextColor = '#DB2777';
+            }
+          } else if (templateId === 'clicker') {
+            if (state.frontTextColor.toUpperCase() === '#F9FAFB' || state.frontTextColor.toUpperCase() === '#FFFFFF') {
+              updates.frontTextColor = '#E11D48';
+            }
+          }
           return updates;
         });
       },
@@ -278,24 +357,30 @@ export const useStudioStore = create<StudioStore>()(
         }
       },
 
-      applyBatchPreset: (preset) => {
-        if (preset === '1x') {
-          const current = parseBatchNames(get().namesText);
-          set({ namesText: current[0] || 'ALEX', batchColumns: 1, batchSpacing: 6 });
-        } else if (preset === '6pack') {
-          set({
-            namesText: 'ALEX, MAYA, LIAM, CHLOE, NOAH, EMMA',
-            batchColumns: 2,
-            batchSpacing: 6,
-          });
+      setBatchCount: (targetCount, repeatCurrentName = false) => {
+        const clamped = Math.max(1, Math.min(24, Math.round(targetCount)));
+        const current = parseBatchNames(get().namesText);
+        let next: string[];
+        if (clamped <= current.length) {
+          next = current.slice(0, clamped);
+        } else if (repeatCurrentName) {
+          const baseName = current[0] || 'ALEX';
+          next = Array.from({ length: clamped }, (_, i) => current[i] ?? baseName);
         } else {
-          set({
-            namesText:
-              'ALEX, MAYA, LIAM, CHLOE, NOAH, EMMA, LUCAS, SOPHIA, ETHAN, OLIVIA, MASON, AVA',
-            batchColumns: 3,
-            batchSpacing: 5,
-          });
+          next = [...current];
+          let idx = 0;
+          while (next.length < clamped) {
+            const candidate = SAMPLE_CRAFT_FAIR_NAMES[idx % SAMPLE_CRAFT_FAIR_NAMES.length];
+            idx++;
+            if (!next.includes(candidate) || idx > SAMPLE_CRAFT_FAIR_NAMES.length) {
+              next.push(candidate);
+            }
+          }
         }
+        set({
+          namesText: next.join(', '),
+          batchAutoPack: true,
+        });
       },
 
       exportDesignJson: () => {
@@ -303,7 +388,7 @@ export const useStudioStore = create<StudioStore>()(
         return JSON.stringify(
           {
             app: 'A1 Mini Keychain Studio',
-            version: 1,
+            version: 2,
             exportedAt: new Date().toISOString(),
             design,
           },
@@ -342,7 +427,7 @@ export const useStudioStore = create<StudioStore>()(
       resetDesign: () => set({ ...DEFAULT_DESIGN_STATE }),
     }),
     {
-      name: 'a1-mini-keychain-studio-v1',
+      name: 'a1-mini-keychain-studio-v2',
       partialize: (state) => extractDesignState(state),
     },
   ),

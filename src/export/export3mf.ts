@@ -29,7 +29,6 @@ function geometryTo3mfMeshXml(
   const pos = nonIndexed.attributes.position;
   const vertCount = pos.count;
 
-  // Deduplicate vertices at 0.0001 mm precision for compact, watertight manifold indexing
   const vertMap = new Map<string, number>();
   const vertices: string[] = [];
   const triangles: string[] = [];
@@ -74,11 +73,6 @@ function geometryTo3mfMeshXml(
   ].join('\n');
 }
 
-/**
- * Generates a Bambu Studio-compatible multi-part .3MF ZIP archive containing every keychain
- * positioned on the 180 x 180 mm A1 Mini build plate with separate Base / Front Text / Back Text
- * meshes and embedded <basematerials> hex colors.
- */
 export function buildBatch3mfBytes(
   batch: ExtrudedBatchMeshes,
   design: StudioDesignState,
@@ -86,13 +80,14 @@ export function buildBatch3mfBytes(
   const baseHex = normalizeHexAlpha(design.baseColor);
   const frontHex = normalizeHexAlpha(design.frontTextColor);
   const backHex = normalizeHexAlpha(design.backTextColor);
+  const accentHex = normalizeHexAlpha(
+    design.templateId === 'clicker' ? design.clickerKeycapColor : design.spinnerDiscColor,
+  );
 
   const objectBlocks: string[] = [];
   const buildItems: string[] = [];
 
-  let nextId = 2; // id=1 is reserved for <basematerials>
-
-  // Place plate origin at center of 180 x 180 mm A1 Mini bed -> (90, 90, 0)
+  let nextId = 2;
   const plateCenterX = 90;
   const plateCenterY = 90;
 
@@ -116,6 +111,12 @@ export function buildBatch3mfBytes(
       objectBlocks.push(geometryTo3mfMeshXml(item.meshes.backText, id, `${safeName}_BackText`, 2));
       componentLines.push(`        <component objectid="${id}" />`);
     }
+    if (item.meshes.accent && item.meshes.accent.attributes.position.count > 0) {
+      const id = nextId++;
+      const accentName = design.templateId === 'clicker' ? 'Keycaps' : 'SpinnerDisc';
+      objectBlocks.push(geometryTo3mfMeshXml(item.meshes.accent, id, `${safeName}_${accentName}`, 3));
+      componentLines.push(`        <component objectid="${id}" />`);
+    }
 
     if (componentLines.length > 0) {
       const assemblyId = nextId++;
@@ -130,9 +131,11 @@ export function buildBatch3mfBytes(
       );
       const tx = Math.round((plateCenterX + item.offsetX) * 1000) / 1000;
       const ty = Math.round((plateCenterY + item.offsetY) * 1000) / 1000;
-      buildItems.push(
-        `    <item objectid="${assemblyId}" transform="1 0 0 0 1 0 0 0 1 ${tx} ${ty} 0" />`,
-      );
+      // 3MF 3x4 affine matrix: 90° CCW around Z is [0 1 0  -1 0 0  0 0 1  tx ty 0]
+      const transform = item.rotated90
+        ? `0 1 0 -1 0 0 0 0 1 ${tx} ${ty} 0`
+        : `1 0 0 0 1 0 0 0 1 ${tx} ${ty} 0`;
+      buildItems.push(`    <item objectid="${assemblyId}" transform="${transform}" />`);
     }
   }
 
@@ -147,6 +150,7 @@ export function buildBatch3mfBytes(
     `      <base name="Base" displaycolor="${baseHex}" />`,
     `      <base name="Front Text" displaycolor="${frontHex}" />`,
     `      <base name="Back Text" displaycolor="${backHex}" />`,
+    `      <base name="Keycap / Disc" displaycolor="${accentHex}" />`,
     '    </basematerials>',
     ...objectBlocks,
     '  </resources>',

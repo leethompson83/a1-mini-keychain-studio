@@ -18,6 +18,7 @@ export function App() {
   const design = useStudioStore();
   const [frontFont, setFrontFont] = useState<opentype.Font | null>(null);
   const [backFont, setBackFont] = useState<opentype.Font | null>(null);
+  const [spinnerNameFont, setSpinnerNameFont] = useState<opentype.Font | null>(null);
   const [layout, setLayout] = useState<BatchLayoutResult | null>(null);
   const [batchMeshes, setBatchMeshes] = useState<ExtrudedBatchMeshes | null>(null);
   const [isBuilding, setIsBuilding] = useState(true);
@@ -35,20 +36,23 @@ export function App() {
     toastTimerRef.current = window.setTimeout(() => setToast(null), 4000);
   }, []);
 
-  // Preload all 9 bundled fonts in the background once mounted
   useEffect(() => {
     preloadAllStudioFonts();
   }, []);
 
-  // Load active front & back fonts via opentype.js
   useEffect(() => {
     let cancelled = false;
     setFontError(null);
-    Promise.all([loadStudioFont(design.fontId), loadStudioFont(design.backFontId)])
-      .then(([ff, bf]) => {
+    Promise.all([
+      loadStudioFont(design.fontId),
+      loadStudioFont(design.backFontId),
+      loadStudioFont(design.spinnerNameFontId),
+    ])
+      .then(([ff, bf, sf]) => {
         if (!cancelled) {
           setFrontFont(ff);
           setBackFont(bf);
+          setSpinnerNameFont(sf);
         }
       })
       .catch((err) => {
@@ -59,16 +63,15 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [design.fontId, design.backFontId]);
+  }, [design.fontId, design.backFontId, design.spinnerNameFontId]);
 
-  // Rebuild vector CAD & 3D meshes whenever geometry-affecting settings change
   useEffect(() => {
-    if (!frontFont || !backFont) return;
+    if (!frontFont || !backFont || !spinnerNameFont) return;
 
     setIsBuilding(true);
     const timer = window.setTimeout(() => {
       try {
-        const nextLayout = buildBatchModels(design, frontFont, backFont);
+        const nextLayout = buildBatchModels(design, frontFont, backFont, spinnerNameFont, false);
         const nextMeshes = extrudeBatchItems(nextLayout.items, design, { forExport: false });
 
         const old = prevMeshesRef.current;
@@ -77,7 +80,6 @@ export function App() {
         setBatchMeshes(nextMeshes);
 
         if (old) {
-          // Dispose previous WebGL buffers on next frame after React swaps geometry refs
           requestAnimationFrame(() => disposeExtrudedBatch(old));
         }
       } catch (err) {
@@ -89,11 +91,23 @@ export function App() {
     }, 35);
 
     return () => window.clearTimeout(timer);
-    // Geometry-affecting dependencies only (color/pricing/camera changes do NOT trigger re-extrusion!)
   }, [
     frontFont,
     backFont,
+    spinnerNameFont,
     design.templateId,
+    design.clickerMode,
+    design.clickerPictureIcon,
+    design.clickerPrintFlat,
+    design.spinnerStyle,
+    design.spinnerNameFontId,
+    design.qrShape,
+    design.qrSizePct,
+    design.qrRotateDeg,
+    design.qrShowCaption,
+    // Re-evaluate QR auto-contrast when colors change while in QR mode
+    design.templateId === 'logo_qr' ? design.baseColor : '',
+    design.templateId === 'logo_qr' ? design.frontTextColor : '',
     design.namesText,
     design.secondaryText,
     design.qrUrl,
@@ -109,6 +123,7 @@ export function App() {
     design.rightIcon,
     design.iconPlacement,
     design.customSvg,
+    design.batchAutoPack,
     design.batchColumns,
     design.batchSpacing,
     design.keyringEnabled,
@@ -134,20 +149,27 @@ export function App() {
   }, []);
 
   const handleExport3mf = useCallback(() => {
-    if (!layout) return;
-    const exportBatch = extrudeBatchItems(layout.items, design, { forExport: true });
+    if (!frontFont || !backFont || !spinnerNameFont) return;
+    // Always rebuild with forExport = true (lays MX Clicker keycaps flat on Z=0 for clean printing!)
+    const exportLayout = buildBatchModels(design, frontFont, backFont, spinnerNameFont, true);
+    const exportBatch = extrudeBatchItems(exportLayout.items, design, { forExport: true });
     try {
       const bytes = downloadBatch3mf(exportBatch, design);
-      notify(`Exported .3MF (${(bytes / 1024).toFixed(1)} KB, ${layout.items.length}× parts)`);
+      notify(
+        `Exported .3MF (${(bytes / 1024).toFixed(1)} KB, ${exportLayout.items.length}× parts${
+          design.templateId === 'clicker' ? ' · flat print layout' : ''
+        })`,
+      );
     } finally {
       disposeExtrudedBatch(exportBatch);
     }
-  }, [layout, design, notify]);
+  }, [frontFont, backFont, spinnerNameFont, design, notify]);
 
   const handleExportStl = useCallback(
     (part: StlPartKind) => {
-      if (!layout) return;
-      const exportBatch = extrudeBatchItems(layout.items, design, { forExport: true });
+      if (!frontFont || !backFont || !spinnerNameFont) return;
+      const exportLayout = buildBatchModels(design, frontFont, backFont, spinnerNameFont, true);
+      const exportBatch = extrudeBatchItems(exportLayout.items, design, { forExport: true });
       try {
         const ok = downloadBatchStl(exportBatch, part, design);
         if (ok) {
@@ -159,7 +181,7 @@ export function App() {
         disposeExtrudedBatch(exportBatch);
       }
     },
-    [layout, design, notify],
+    [frontFont, backFont, spinnerNameFont, design, notify],
   );
 
   const handleExportSvg = useCallback(() => {

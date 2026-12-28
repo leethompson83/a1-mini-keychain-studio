@@ -5,11 +5,13 @@ import {
   FileCode2,
   FolderOpen,
   Layers,
+  Maximize2,
   RotateCcw,
   Save,
   Sparkles,
 } from 'lucide-react';
 import { STUDIO_FONTS, type FontId } from '../data/fonts';
+import { STUDIO_ICONS } from '../data/icons';
 import { TEMPLATE_MAP } from '../data/templates';
 import type { BatchLayoutResult } from '../geometry/vectorBuilder';
 import type { StlPartKind } from '../export/exportStlSvg';
@@ -88,11 +90,14 @@ export function Sidebar({
   onNotify,
 }: SidebarProps) {
   const state = useStudioStore();
-  const { setField, applyHardwarePreset, applyBatchPreset, exportDesignJson, importDesignJson, resetDesign } =
+  const { setField, applyHardwarePreset, setBatchCount, exportDesignJson, importDesignJson, resetDesign } =
     state;
 
   const tpl = TEMPLATE_MAP[state.templateId];
   const names = parseBatchNames(state.namesText);
+  const maxFitOnPlate = layout?.maxFitOnPlate ?? 12;
+  const qrInfo = layout?.items[0]?.model.qrInfo;
+
   const jsonInputRef = useRef<HTMLInputElement | null>(null);
   const [activeColorTarget, setActiveColorTarget] = useState<'baseColor' | 'frontTextColor' | 'backTextColor'>(
     'baseColor',
@@ -121,6 +126,9 @@ export function Sidebar({
     reader.readAsText(file);
     e.target.value = '';
   };
+
+  // Dynamic dropdown choices from 1 up to maxFitOnPlate (or current count if user typed more)
+  const dropdownMax = Math.max(maxFitOnPlate, names.length);
 
   return (
     <aside className="flex h-full w-[380px] shrink-0 flex-col border-r border-slate-200 bg-white shadow-sm">
@@ -232,9 +240,304 @@ export function Sidebar({
           <ProfitCalculator batchMeshes={batchMeshes} />
         </SectionCard>
 
-        {/* 2. 17 Templates */}
+        {/* 2. 17 Templates + Contextual Mechanical Controls */}
         <SectionCard num={2} title="Templates (17)" badge={tpl.shortLabel} defaultOpen={true}>
-          <TemplateGallery />
+          <div className="space-y-3">
+            <TemplateGallery />
+
+            {/* MX Clicker Contextual Controls */}
+            {state.templateId === 'clicker' && (
+              <div className="space-y-2.5 rounded-xl border border-emerald-200 bg-emerald-50/40 p-2.5">
+                <div className="text-[11px] font-bold text-emerald-950">
+                  MX Mechanical Clicker Settings
+                </div>
+                <div className="grid grid-cols-2 gap-1.5 rounded-lg bg-white p-1 border border-slate-200">
+                  <button
+                    id="clicker-mode-row"
+                    type="button"
+                    onClick={() => setField('clickerMode', 'row')}
+                    className={`rounded-md py-1.5 text-xs font-semibold transition-all ${
+                      state.clickerMode === 'row'
+                        ? 'bg-slate-900 text-white'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Keys in a Row
+                  </button>
+                  <button
+                    id="clicker-mode-picture"
+                    type="button"
+                    onClick={() => setField('clickerMode', 'picture')}
+                    className={`rounded-md py-1.5 text-xs font-semibold transition-all ${
+                      state.clickerMode === 'picture'
+                        ? 'bg-slate-900 text-white'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Picture Clicker
+                  </button>
+                </div>
+
+                {state.clickerMode === 'row' ? (
+                  <p className="text-[10px] leading-snug text-slate-600">
+                    One key per letter (e.g. <strong>MIA</strong> → M, I, A) or space-separated
+                    words (up to 6 keys). Includes real 14×14 mm MX switch sockets + hollow keycaps
+                    with MX cross-stems.
+                  </p>
+                ) : (
+                  <div>
+                    <div className="mb-1 text-[10px] font-semibold text-slate-600">
+                      Keycap Shape (or upload a custom SVG in Section 8)
+                    </div>
+                    <div className="grid grid-cols-6 gap-1">
+                      {STUDIO_ICONS.filter((ic) => ic.id !== 'none').slice(0, 6).map((ic) => (
+                        <button
+                          key={ic.id}
+                          type="button"
+                          onClick={() => setField('clickerPictureIcon', ic.id)}
+                          title={ic.label}
+                          className={`flex h-8 items-center justify-center rounded-lg border ${
+                            state.clickerPictureIcon === ic.id
+                              ? 'border-[#00AE42] bg-emerald-100 text-[#00AE42]'
+                              : 'border-slate-200 bg-white text-slate-600'
+                          }`}
+                        >
+                          <svg viewBox="0 0 100 100" className="h-4 w-4" fill="currentColor">
+                            {ic.paths.map((d, i) => (
+                              <path key={i} d={d} />
+                            ))}
+                          </svg>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between gap-2">
+                  <label className="flex items-center gap-2 text-[11px] font-semibold text-slate-700">
+                    <span>Keycap Color</span>
+                    <input
+                      type="color"
+                      value={state.clickerKeycapColor}
+                      onChange={(e) => setField('clickerKeycapColor', e.target.value)}
+                      className="h-6 w-7 cursor-pointer rounded border border-slate-300"
+                    />
+                  </label>
+                  <label className="flex cursor-pointer items-center gap-1.5 text-[11px] font-semibold text-slate-700">
+                    <input
+                      id="toggle-clicker-flat"
+                      type="checkbox"
+                      checked={state.clickerPrintFlat}
+                      onChange={(e) => setField('clickerPrintFlat', e.target.checked)}
+                      className="accent-[#00AE42]"
+                    />
+                    <span>Flat Print View</span>
+                  </label>
+                </div>
+                <div className="text-[10px] text-emerald-800">
+                  Tip: .3MF &amp; .STL exports automatically lay housing + keycaps flat on the bed.
+                </div>
+              </div>
+            )}
+
+            {/* Fidget Spinner Contextual Controls */}
+            {state.templateId === 'spinner' && (
+              <div className="space-y-2.5 rounded-xl border border-emerald-200 bg-emerald-50/40 p-2.5">
+                <div className="text-[11px] font-bold text-emerald-950">
+                  Print-in-Place Coin Fidget Spinner
+                </div>
+                <div className="grid grid-cols-2 gap-1.5 rounded-lg bg-white p-1 border border-slate-200">
+                  <button
+                    id="spinner-style-initial"
+                    type="button"
+                    onClick={() => setField('spinnerStyle', 'initial_name')}
+                    className={`rounded-md py-1.5 text-xs font-semibold ${
+                      state.spinnerStyle === 'initial_name'
+                        ? 'bg-slate-900 text-white'
+                        : 'text-slate-600'
+                    }`}
+                  >
+                    Initial + Name
+                  </button>
+                  <button
+                    id="spinner-style-name"
+                    type="button"
+                    onClick={() => setField('spinnerStyle', 'name')}
+                    className={`rounded-md py-1.5 text-xs font-semibold ${
+                      state.spinnerStyle === 'name'
+                        ? 'bg-slate-900 text-white'
+                        : 'text-slate-600'
+                    }`}
+                  >
+                    Name Only
+                  </button>
+                </div>
+
+                {state.spinnerStyle === 'initial_name' && (
+                  <div>
+                    <label className="mb-1 block text-[10px] font-semibold text-slate-600">
+                      Overlay Name Font (Script)
+                    </label>
+                    <select
+                      value={state.spinnerNameFontId}
+                      onChange={(e) => setField('spinnerNameFontId', e.target.value as FontId)}
+                      className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800"
+                    >
+                      {STUDIO_FONTS.map((f) => (
+                        <option key={f.id} value={f.id}>
+                          {f.name} ({f.styleTag})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between">
+                  <label className="flex items-center gap-2 text-[11px] font-semibold text-slate-700">
+                    <span>Inner Coin Color</span>
+                    <input
+                      type="color"
+                      value={state.spinnerDiscColor}
+                      onChange={(e) => setField('spinnerDiscColor', e.target.value)}
+                      className="h-6 w-7 cursor-pointer rounded border border-slate-300"
+                    />
+                  </label>
+                  <span className="font-mono-nums text-[10px] font-semibold text-emerald-800">
+                    0.55 mm spin gap
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {/* Articulated Print-in-Place Info */}
+            {state.templateId === 'articulated' && (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-2.5 text-[11px] leading-snug text-emerald-950">
+                <strong>Print-in-Place Wiggling Letters:</strong> Every letter prints as its own
+                moving piece connected by 3D interlocking pin-in-loop clevis hinges (0.47 mm radial
+                clearance, zero supports). Lower half uses <strong>Base Color</strong>, upper cap
+                uses <strong>Front Text Color</strong>.
+              </div>
+            )}
+
+            {/* Logo / QR Code Settings & Live Scannability Diagnostics */}
+            {state.templateId === 'logo_qr' && (
+              <div className="space-y-2.5 rounded-xl border border-emerald-200 bg-emerald-50/40 p-2.5">
+                <div className="text-[11px] font-bold text-emerald-950">
+                  Scannable QR Code Settings
+                </div>
+
+                <div className="grid grid-cols-2 gap-1.5 rounded-lg bg-white p-1 border border-slate-200">
+                  <button
+                    id="qr-shape-circle"
+                    type="button"
+                    onClick={() => setField('qrShape', 'circle')}
+                    className={`rounded-md py-1.5 text-xs font-semibold ${
+                      state.qrShape === 'circle'
+                        ? 'bg-slate-900 text-white'
+                        : 'text-slate-600'
+                    }`}
+                  >
+                    Circle Medallion
+                  </button>
+                  <button
+                    id="qr-shape-square"
+                    type="button"
+                    onClick={() => setField('qrShape', 'square')}
+                    className={`rounded-md py-1.5 text-xs font-semibold ${
+                      state.qrShape === 'square'
+                        ? 'bg-slate-900 text-white'
+                        : 'text-slate-600'
+                    }`}
+                  >
+                    Rounded Square
+                  </button>
+                </div>
+
+                <div>
+                  <div className="mb-1 flex justify-between text-xs">
+                    <span className="font-medium text-slate-600">QR Size</span>
+                    <span className="font-mono-nums font-semibold text-slate-900">
+                      {state.qrSizePct}%
+                    </span>
+                  </div>
+                  <input
+                    id="slider-qr-size"
+                    type="range"
+                    min="50"
+                    max="88"
+                    step="1"
+                    value={state.qrSizePct}
+                    onChange={(e) => setField('qrSizePct', parseInt(e.target.value, 10))}
+                    className="studio-slider"
+                  />
+                </div>
+
+                <div>
+                  <div className="mb-1 flex justify-between text-xs">
+                    <span className="font-medium text-slate-600">Rotate</span>
+                    <span className="font-mono-nums font-semibold text-slate-900">
+                      {state.qrRotateDeg}°
+                    </span>
+                  </div>
+                  <input
+                    id="slider-qr-rotate"
+                    type="range"
+                    min="-45"
+                    max="45"
+                    step="1"
+                    value={state.qrRotateDeg}
+                    onChange={(e) => setField('qrRotateDeg', parseInt(e.target.value, 10))}
+                    className="studio-slider"
+                  />
+                </div>
+
+                {state.qrShape === 'square' && (
+                  <label className="flex cursor-pointer items-center justify-between text-[11px] font-semibold text-slate-700">
+                    <span>Show Caption Label Below QR</span>
+                    <input
+                      type="checkbox"
+                      checked={state.qrShowCaption}
+                      onChange={(e) => setField('qrShowCaption', e.target.checked)}
+                      className="accent-[#00AE42]"
+                    />
+                  </label>
+                )}
+
+                {qrInfo && (
+                  <div
+                    id="qr-scannability-info"
+                    className={`rounded-lg border px-2.5 py-2 text-[11px] leading-snug ${
+                      qrInfo.moduleMm >= 0.95
+                        ? 'border-emerald-300 bg-white text-emerald-900'
+                        : qrInfo.moduleMm >= 0.72
+                          ? 'border-amber-300 bg-amber-50 text-amber-900'
+                          : 'border-red-300 bg-red-50 text-red-900'
+                    }`}
+                  >
+                    <div className="font-mono-nums font-bold">
+                      {qrInfo.moduleCount} × {qrInfo.moduleCount} squares ·{' '}
+                      {qrInfo.moduleMm.toFixed(2)} mm each (QR {qrInfo.qrSizeMm.toFixed(0)} mm)
+                    </div>
+                    <div className="mt-0.5 text-[10px]">
+                      {qrInfo.moduleMm >= 1.0
+                        ? 'Great — prints crisply and scans reliably on a 0.4 mm nozzle.'
+                        : qrInfo.moduleMm >= 0.75
+                          ? 'Should scan; 1.0 mm+ or a shorter URL is even safer.'
+                          : 'Very fine modules — increase QR Size % or shorten the URL.'}
+                    </div>
+                    <div className="mt-1 text-[10px] text-slate-500">
+                      Auto dark-on-light contrast:{' '}
+                      <strong>
+                        {qrInfo.invertedForContrast
+                          ? 'Inverted light squares on dark base'
+                          : 'Dark squares on light base'}
+                      </strong>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         </SectionCard>
 
         {/* 3. Text & Fonts */}
@@ -290,14 +593,14 @@ export function Sidebar({
                   htmlFor="input-qr-url"
                   className="mb-1 block text-[11px] font-semibold text-slate-600"
                 >
-                  QR Code URL / Text (Scannable 3D Grid)
+                  QR Code Link or Text (shorter = bigger squares)
                 </label>
                 <input
                   id="input-qr-url"
                   type="text"
                   value={state.qrUrl}
                   onChange={(e) => setField('qrUrl', e.target.value)}
-                  placeholder="https://yourshop.com"
+                  placeholder="https://example.com"
                   className="font-mono-nums w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-900 focus:border-[#00AE42] focus:bg-white focus:outline-none"
                 />
               </div>
@@ -537,57 +840,94 @@ export function Sidebar({
           <IconsAndSvgPanel />
         </SectionCard>
 
-        {/* 9. Batch Layout */}
+        {/* 9. Smart Batch Layout & Dynamic Max-Fit Dropdown */}
         <SectionCard
           num={9}
           title="Batch Layout (A1 Mini)"
-          badge={`${names.length}× Grid`}
+          badge={`${names.length} / max ${maxFitOnPlate}×`}
           defaultOpen={true}
         >
           <div className="space-y-3">
-            <div className="grid grid-cols-3 gap-1.5">
-              {(
-                [
-                  { id: '1x', label: '1× Single' },
-                  { id: '6pack', label: '6-Pack' },
-                  { id: '12pack', label: '12-Pack' },
-                ] as const
-              ).map((p) => (
-                <button
-                  key={p.id}
-                  id={`batch-preset-${p.id}`}
-                  type="button"
-                  onClick={() => applyBatchPreset(p.id)}
-                  className="rounded-lg border border-slate-200 bg-slate-50 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:border-[#00AE42] hover:bg-emerald-50 hover:text-emerald-900"
+            {/* Dynamic Quantity Dropdown (1 up to exact Max Fit on 180x180mm plate!) + Fill Plate button */}
+            <div className="grid grid-cols-[1fr_auto] gap-2">
+              <div>
+                <label
+                  htmlFor="select-batch-count"
+                  className="mb-1 block text-[11px] font-semibold text-slate-600"
                 >
-                  {p.label}
+                  Batch Count (Max fit: {maxFitOnPlate}×)
+                </label>
+                <select
+                  id="select-batch-count"
+                  value={names.length}
+                  onChange={(e) => setBatchCount(parseInt(e.target.value, 10))}
+                  className="font-mono-nums w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-800 focus:border-[#00AE42] focus:outline-none"
+                >
+                  {Array.from({ length: dropdownMax }, (_, idx) => idx + 1).map((n) => (
+                    <option key={n} value={n}>
+                      {n}× {n === 1 ? 'Single' : n === maxFitOnPlate ? '(Max A1 Mini Fit)' : n > maxFitOnPlate ? '(Exceeds Bed)' : 'Keychains'}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex items-end">
+                <button
+                  id="btn-fill-plate"
+                  type="button"
+                  onClick={() => setBatchCount(maxFitOnPlate)}
+                  className="flex items-center gap-1 rounded-lg border border-[#00AE42] bg-emerald-50 px-2.5 py-1.5 text-xs font-bold text-emerald-900 transition-colors hover:bg-[#00AE42] hover:text-white"
+                  title="Automatically fill the 180×180 mm bed with the maximum number that fit"
+                >
+                  <Maximize2 className="h-3.5 w-3.5" />
+                  <span>Max {maxFitOnPlate}×</span>
                 </button>
-              ))}
+              </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            {/* Smart Auto-Pack Optimal Toggle */}
+            <label className="flex cursor-pointer items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
               <div>
-                <div className="mb-1 flex justify-between text-xs">
-                  <span className="font-medium text-slate-600">Columns</span>
-                  <span className="font-mono-nums font-semibold text-slate-900">
-                    {state.batchColumns}
-                  </span>
+                <div className="text-xs font-semibold text-slate-800">
+                  Smart Auto-Pack (Optimal Rows + 90° Rotate)
                 </div>
-                <input
-                  id="slider-batch-cols"
-                  type="range"
-                  min="1"
-                  max="5"
-                  step="1"
-                  value={state.batchColumns}
-                  onChange={(e) => setField('batchColumns', parseInt(e.target.value, 10))}
-                  className="studio-slider"
-                />
+                <div className="text-[10px] text-slate-500">
+                  Tightly packs variable-width names to maximize 180×180 mm bed use
+                </div>
               </div>
+              <input
+                id="toggle-auto-pack"
+                type="checkbox"
+                checked={state.batchAutoPack}
+                onChange={(e) => setField('batchAutoPack', e.target.checked)}
+                className="h-4 w-4 accent-[#00AE42]"
+              />
+            </label>
+
+            <div className={state.batchAutoPack ? 'grid grid-cols-1' : 'grid grid-cols-2 gap-3'}>
+              {!state.batchAutoPack && (
+                <div>
+                  <div className="mb-1 flex justify-between text-xs">
+                    <span className="font-medium text-slate-600">Columns</span>
+                    <span className="font-mono-nums font-semibold text-slate-900">
+                      {state.batchColumns}
+                    </span>
+                  </div>
+                  <input
+                    id="slider-batch-cols"
+                    type="range"
+                    min="1"
+                    max="6"
+                    step="1"
+                    value={state.batchColumns}
+                    onChange={(e) => setField('batchColumns', parseInt(e.target.value, 10))}
+                    className="studio-slider"
+                  />
+                </div>
+              )}
 
               <div>
                 <div className="mb-1 flex justify-between text-xs">
-                  <span className="font-medium text-slate-600">Spacing</span>
+                  <span className="font-medium text-slate-600">Part Spacing</span>
                   <span className="font-mono-nums font-semibold text-slate-900">
                     {state.batchSpacing} mm
                   </span>
@@ -596,7 +936,7 @@ export function Sidebar({
                   id="slider-batch-spacing"
                   type="range"
                   min="2"
-                  max="16"
+                  max="14"
                   step="1"
                   value={state.batchSpacing}
                   onChange={(e) => setField('batchSpacing', parseFloat(e.target.value))}
@@ -613,8 +953,15 @@ export function Sidebar({
                     : 'border-red-200 bg-red-50 text-red-800'
                 }`}
               >
-                <div className="flex justify-between font-semibold">
-                  <span>180 × 180 mm Bed Fit</span>
+                <div className="flex items-center justify-between font-semibold">
+                  <span>
+                    180 × 180 mm Bed Fit
+                    {layout.usedRotation90 && (
+                      <span className="ml-1.5 rounded bg-emerald-200/80 px-1.5 py-0.5 text-[9px] font-bold text-emerald-950">
+                        90° Auto-Rotated
+                      </span>
+                    )}
+                  </span>
                   <span className="font-mono-nums">
                     {layout.totalWidthMm.toFixed(1)} × {layout.totalHeightMm.toFixed(1)} mm
                   </span>

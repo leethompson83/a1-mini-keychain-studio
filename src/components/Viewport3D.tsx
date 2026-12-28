@@ -231,12 +231,14 @@ function KeychainPlateMeshes({
   baseColor,
   frontTextColor,
   backTextColor,
+  accentColor,
   wireframe,
 }: {
   batchMeshes: ExtrudedBatchMeshes | null;
   baseColor: string;
   frontTextColor: string;
   backTextColor: string;
+  accentColor: string;
   wireframe: boolean;
 }) {
   if (!batchMeshes) return null;
@@ -249,6 +251,16 @@ function KeychainPlateMeshes({
           <meshStandardMaterial
             color={baseColor}
             roughness={0.44}
+            metalness={0.04}
+            wireframe={wireframe}
+          />
+        </mesh>
+      )}
+      {batchMeshes.accent && (
+        <mesh geometry={batchMeshes.accent} castShadow receiveShadow>
+          <meshStandardMaterial
+            color={accentColor}
+            roughness={0.36}
             metalness={0.04}
             wireframe={wireframe}
           />
@@ -282,8 +294,13 @@ export function Viewport3D({ batchMeshes, layout, isBuilding }: Viewport3DProps)
   const baseColor = useStudioStore((s) => s.baseColor);
   const frontTextColor = useStudioStore((s) => s.frontTextColor);
   const backTextColor = useStudioStore((s) => s.backTextColor);
+  const templateId = useStudioStore((s) => s.templateId);
+  const clickerKeycapColor = useStudioStore((s) => s.clickerKeycapColor);
+  const spinnerDiscColor = useStudioStore((s) => s.spinnerDiscColor);
   const cameraPreset = useStudioStore((s) => s.cameraPreset);
   const setCameraPreset = useStudioStore((s) => s.setCameraPreset);
+
+  const accentColor = templateId === 'clicker' ? clickerKeycapColor : spinnerDiscColor;
 
   const [wireframe, setWireframe] = useState(false);
   const [showPlate, setShowPlate] = useState(true);
@@ -334,6 +351,7 @@ export function Viewport3D({ batchMeshes, layout, isBuilding }: Viewport3DProps)
           baseColor={baseColor}
           frontTextColor={frontTextColor}
           backTextColor={backTextColor}
+          accentColor={accentColor}
           wireframe={wireframe}
         />
         <CameraRig preset={cameraPreset} layout={layout} />
