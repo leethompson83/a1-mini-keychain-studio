@@ -86,9 +86,13 @@ export interface StudioDesignState {
   clickerPictureIcon: IconId;
   clickerKeycapColor: string;
   clickerPrintFlat: boolean;
+  mxSocketSizeMm: number;
+  mxStemSlotMm: number;
   spinnerStyle: SpinnerStyle;
   spinnerNameFontId: FontId;
   spinnerDiscColor: string;
+  spinnerGapMm: number;
+  articulatedGapMm: number;
   qrShape: QrBadgeShape;
   qrSizePct: number;
   qrRotateDeg: number;
@@ -175,9 +179,13 @@ export const DEFAULT_DESIGN_STATE: StudioDesignState = {
   clickerPictureIcon: 'heart',
   clickerKeycapColor: '#F3F4F6',
   clickerPrintFlat: false,
+  mxSocketSizeMm: 14.0,
+  mxStemSlotMm: 1.3,
   spinnerStyle: 'initial_name',
   spinnerNameFontId: 'pacifico',
   spinnerDiscColor: '#E5E7EB',
+  spinnerGapMm: 0.55,
+  articulatedGapMm: 0.45,
   qrShape: 'circle',
   qrSizePct: 75,
   qrRotateDeg: 0,
@@ -255,9 +263,13 @@ function extractDesignState(s: StudioStore): StudioDesignState {
     clickerPictureIcon: s.clickerPictureIcon,
     clickerKeycapColor: s.clickerKeycapColor,
     clickerPrintFlat: s.clickerPrintFlat,
+    mxSocketSizeMm: s.mxSocketSizeMm,
+    mxStemSlotMm: s.mxStemSlotMm,
     spinnerStyle: s.spinnerStyle,
     spinnerNameFontId: s.spinnerNameFontId,
     spinnerDiscColor: s.spinnerDiscColor,
+    spinnerGapMm: s.spinnerGapMm,
+    articulatedGapMm: s.articulatedGapMm,
     qrShape: s.qrShape,
     qrSizePct: s.qrSizePct,
     qrRotateDeg: s.qrRotateDeg,

@@ -126,12 +126,19 @@ function IconGridPicker({
 }
 
 export function IconsAndSvgPanel() {
+  const templateId = useStudioStore((s) => s.templateId);
+  const clickerMode = useStudioStore((s) => s.clickerMode);
   const leftIcon = useStudioStore((s) => s.leftIcon);
   const rightIcon = useStudioStore((s) => s.rightIcon);
   const iconPlacement = useStudioStore((s) => s.iconPlacement);
   const customSvg = useStudioStore((s) => s.customSvg);
   const setField = useStudioStore((s) => s.setField);
   const fileRef = useRef<HTMLInputElement | null>(null);
+
+  const lockedAll =
+    templateId === 'spinner' ||
+    templateId === 'articulated' ||
+    (templateId === 'clicker' && clickerMode === 'row');
 
   const handleSvgUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -150,6 +157,19 @@ export function IconsAndSvgPanel() {
     reader.readAsText(file);
     e.target.value = '';
   };
+
+  if (lockedAll) {
+    return (
+      <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-100 px-3 py-2 text-xs text-slate-600">
+        <Lock className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+        <span>
+          {templateId === 'clicker'
+            ? 'Switch MX Clicker to Picture Clicker mode to use a custom SVG or icon keycap.'
+            : 'Inline icons and charms are controlled by this mechanical template.'}
+        </span>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-3">

@@ -226,23 +226,83 @@ function pathsToPolyTree(paths: Paths, fillType: FillType = FILL_NONZERO): PolyT
   const tree = new ClipperLib.PolyTree();
   if (paths.length === 0) return tree;
   const c = new ClipperLib.Clipper();
+  c.StrictlySimple = true;
   c.AddPaths(paths, ClipperLib.PolyType.ptSubject, true);
   c.Execute(ClipperLib.ClipType.ctUnion, tree, fillType, fillType);
   return tree;
+}
+
+/**
+ * Removes consecutive duplicate vertices and collinear intermediate points along straight
+ * edges so Three.js's earcut cap triangulator and ExtrudeGeometry side walls share the
+ * exact same vertex loop with zero T-junction boundary edges.
+ */
+function stripCollinearLoop(pts: Point2D[]): Point2D[] {
+  let curr = pts;
+  for (let pass = 0; pass < 4; pass++) {
+    const dedup: Point2D[] = [];
+    for (let i = 0; i < curr.length; i++) {
+      const p = curr[i];
+      const prev = dedup.length > 0 ? dedup[dedup.length - 1] : null;
+      if (!prev || Math.hypot(p.x - prev.x, p.y - prev.y) > 0.002) {
+        dedup.push(p);
+      }
+    }
+    if (dedup.length > 1) {
+      const first = dedup[0];
+      const last = dedup[dedup.length - 1];
+      if (Math.hypot(first.x - last.x, first.y - last.y) <= 0.002) {
+        dedup.pop();
+      }
+    }
+    if (dedup.length < 3) return [];
+
+    const next: Point2D[] = [];
+    const n = dedup.length;
+    for (let i = 0; i < n; i++) {
+      const a = dedup[(i - 1 + n) % n];
+      const b = dedup[i];
+      const c = dedup[(i + 1) % n];
+      const abx = b.x - a.x;
+      const aby = b.y - a.y;
+      const bcx = c.x - b.x;
+      const bcy = c.y - b.y;
+      const acx = c.x - a.x;
+      const acy = c.y - a.y;
+      const acLen = Math.hypot(acx, acy);
+      const cross = Math.abs(abx * bcy - aby * bcx);
+      // Perpendicular distance of b from line a->c, or 180-degree spike reversal
+      const perpDist = acLen > 1e-6 ? cross / acLen : Math.hypot(abx, aby);
+      if (perpDist < 0.0025) {
+        continue;
+      }
+      next.push(b);
+    }
+    if (next.length === curr.length) return next;
+    curr = next;
+    if (curr.length < 3) return [];
+  }
+  return curr;
+}
+
+function cleanContourToPoints(contour: IntPoint[]): Point2D[] {
+  if (!contour || contour.length < 3) return [];
+  const cleaned = ClipperLib.Clipper.CleanPolygon(contour, 0.005 * SCALE);
+  const pts = fromPath(cleaned.length >= 3 ? cleaned : contour);
+  return stripCollinearLoop(pts);
 }
 
 function polyTreeToRegions(tree: PolyTree): PolygonRegion[] {
   const regions: PolygonRegion[] = [];
 
   const visitSolid = (node: PolyNode) => {
-    const contour = node.Contour();
-    if (!contour || contour.length < 3) return;
-    const outer = fromPath(contour);
+    const outer = cleanContourToPoints(node.Contour());
+    if (outer.length < 3) return;
     const holes: Point2D[][] = [];
     for (const child of node.Childs()) {
-      const hContour = child.Contour();
-      if (hContour && hContour.length >= 3) {
-        holes.push(fromPath(hContour));
+      const hPts = cleanContourToPoints(child.Contour());
+      if (hPts.length >= 3) {
+        holes.push(hPts);
       }
       for (const grandChild of child.Childs()) {
         visitSolid(grandChild);
@@ -259,7 +319,7 @@ function polyTreeToRegions(tree: PolyTree): PolygonRegion[] {
 
 export function pathsToRegions(paths: Paths, fillType: FillType = FILL_NONZERO): PolygonRegion[] {
   if (paths.length === 0) return [];
-  const cleaned = ClipperLib.Clipper.CleanPolygons(paths, 0.01 * SCALE);
+  const cleaned = ClipperLib.Clipper.CleanPolygons(paths, 0.005 * SCALE);
   const tree = pathsToPolyTree(cleaned.length > 0 ? cleaned : paths, fillType);
   return polyTreeToRegions(tree);
 }
@@ -974,62 +1034,86 @@ function hexLuminance(hex: string): number {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
 
-function buildSmartQrCodePaths(
+function rotatePoint(p: Point2D, deg: number): Point2D {
+  if (Math.abs(deg) < 0.5) return p;
+  const rad = (deg * Math.PI) / 180;
+  const c = Math.cos(rad);
+  const s = Math.sin(rad);
+  return { x: p.x * c - p.y * s, y: p.x * s + p.y * c };
+}
+
+function buildSmartQrCodeGeometry(
   url: string,
   targetSizeMm: number,
   baseColor: string,
   frontColor: string,
   rotateDeg: number,
-): { paths: Paths; info: QrDiagnosticInfo } {
+): { paths: Paths; manifoldRegions: PolygonRegion[]; info: QrDiagnosticInfo } {
   const safeUrl = url.trim() || 'https://example.com';
   const qr = QRCode.create(safeUrl, { errorCorrectionLevel: 'M' });
   const count = qr.modules.size;
 
-  // Always print dark-on-light for phone camera scannability:
-  // If base is darker than front, print the LIGHT squares + 1.5-module quiet zone in frontColor!
   const invertedForContrast = hexLuminance(baseColor) < hexLuminance(frontColor);
   const quietModules = invertedForContrast ? 1.5 : 0;
   const totalGridModules = count + quietModules * 2;
   const cell = targetSizeMm / totalGridModules;
-  const pad = Math.min(0.035, cell * 0.045);
   const dataSpan = count * cell;
   const origin = -dataSpan / 2;
 
-  const rects: Point2D[][] = [];
+  const manifoldRegions: PolygonRegion[] = [];
+  const rawRects: Point2D[][] = [];
+
+  const pushBox = (x0: number, y0: number, x1: number, y1: number) => {
+    const pts = [
+      rotatePoint({ x: x0, y: y0 }, rotateDeg),
+      rotatePoint({ x: x1, y: y0 }, rotateDeg),
+      rotatePoint({ x: x1, y: y1 }, rotateDeg),
+      rotatePoint({ x: x0, y: y1 }, rotateDeg),
+    ];
+    manifoldRegions.push({ outer: pts, holes: [] });
+    rawRects.push(pts);
+  };
+
+  // Merge consecutive printed squares per row into clean 4-vertex rectangles (0 holes, 0 pinch vertices!)
+  // Slight alternating micro-offset ensures adjacent rows overlap cleanly in slicers without sharing identical edges.
   for (let r = 0; r < count; r++) {
-    for (let c = 0; c < count; c++) {
+    const rowPadY = cell * 0.03 + (r % 2 === 0 ? 0.006 : 0.002);
+    const y1 = -origin - r * cell + rowPadY;
+    const y0 = -origin - (r + 1) * cell - rowPadY;
+
+    let c = 0;
+    while (c < count) {
       const isDark = Boolean(qr.modules.get(r, c));
       const shouldPrint = invertedForContrast ? !isDark : isDark;
-      if (shouldPrint) {
-        const x0 = origin + c * cell - pad;
-        const x1 = origin + (c + 1) * cell + pad;
-        const y1 = -origin - r * cell + pad;
-        const y0 = -origin - (r + 1) * cell - pad;
-        rects.push([
-          { x: x0, y: y0 },
-          { x: x1, y: y0 },
-          { x: x1, y: y1 },
-          { x: x0, y: y1 },
-        ]);
+      if (!shouldPrint) {
+        c++;
+        continue;
       }
+      const cStart = c;
+      while (c < count) {
+        const d = Boolean(qr.modules.get(r, c));
+        if ((invertedForContrast ? !d : d) !== true) break;
+        c++;
+      }
+      const x0 = origin + cStart * cell - 0.012;
+      const x1 = origin + c * cell + 0.012;
+      pushBox(x0, y0, x1, y1);
     }
   }
 
-  let qrPaths = unionPaths(toPaths(rects), undefined, FILL_NONZERO);
   if (invertedForContrast) {
-    // Add solid quiet-zone light frame around the QR data grid so scanners detect borders instantly
-    const outerFrame = toPaths([makeRoundedRect(targetSizeMm, targetSizeMm, 0.8, 0, 0, 4)]);
-    const innerWindow = toPaths([makeRoundedRect(dataSpan - pad * 2, dataSpan - pad * 2, 0.05, 0, 0, 2)]);
-    const quietBorder = diffPaths(outerFrame, innerWindow);
-    qrPaths = unionPaths(qrPaths, quietBorder, FILL_NONZERO);
-  }
-
-  if (Math.abs(rotateDeg) >= 0.5) {
-    qrPaths = rotatePaths(qrPaths, rotateDeg);
+    // 4 clean standalone quiet-zone border bars (overlapping slightly with distinct edges -> 0 non-manifold edges!)
+    const ph = targetSizeMm / 2;
+    const dh = dataSpan / 2;
+    pushBox(-ph, dh - 0.04, ph, ph); // Top quiet border
+    pushBox(-ph, -ph, ph, -dh + 0.04); // Bottom quiet border
+    pushBox(-ph, -dh - 0.02, -dh + 0.04, dh + 0.02); // Left quiet border
+    pushBox(dh - 0.04, -dh - 0.02, ph, dh + 0.02); // Right quiet border
   }
 
   return {
-    paths: qrPaths,
+    paths: unionPaths(toPaths(rawRects), undefined, FILL_NONZERO),
+    manifoldRegions,
     info: {
       moduleCount: count,
       moduleMm: cell,
@@ -1064,14 +1148,22 @@ export function buildSingleKeychain(
   ) {
     const plan =
       design.templateId === 'clicker'
-        ? buildClickerMechanical(design, primaryText, frontFont, forExport)
+        ? buildClickerMechanical(design, primaryText, backText, frontFont, backFont, forExport)
         : design.templateId === 'spinner'
-          ? buildSpinnerMechanical(design, primaryText, frontFont, spinnerNameFont, forExport)
+          ? buildSpinnerMechanical(
+              design,
+              primaryText,
+              backText,
+              frontFont,
+              spinnerNameFont,
+              backFont,
+              forExport,
+            )
           : buildArticulatedMechanical(design, primaryText, frontFont, forExport);
 
-    // Also synthesize top-down SVG preview regions from plan slabs
     const baseRegs = plan.slabs.filter((s) => s.part === 'base').flatMap((s) => s.regions);
     const frontRegs = plan.slabs.filter((s) => s.part === 'frontText').flatMap((s) => s.regions);
+    const backRegs = plan.slabs.filter((s) => s.part === 'backText').flatMap((s) => s.regions);
 
     return {
       name: primaryText,
@@ -1080,12 +1172,12 @@ export function buildSingleKeychain(
       baseMinusFrontRegions: baseRegs,
       baseMinusBackRegions: baseRegs,
       frontRegions: frontRegs,
-      backRegions: [],
+      backRegions: backRegs,
       mechanicalPlan: plan,
       bounds: plan.bounds,
       baseAreaMm2: plan.baseAreaMm2,
       frontAreaMm2: plan.frontAreaMm2,
-      backAreaMm2: 0,
+      backAreaMm2: getRegionsAreaMm2(backRegs),
       accentAreaMm2: plan.accentAreaMm2,
       autoFitScale: plan.autoFitScale,
     };
@@ -1133,6 +1225,9 @@ export function buildSingleKeychain(
     const cb = getPathsBounds(combined);
     return translatePaths(combined, -cb.cx, -cb.cy);
   };
+
+  let qrManifoldRegions: PolygonRegion[] | null = null;
+  let qrYShift = 0;
 
   if (design.templateId === 'names') {
     const rawText = textToPaths(frontFont, primaryText, design.textSize);
@@ -1355,12 +1450,11 @@ export function buildSingleKeychain(
   } else if (design.templateId === 'logo_qr') {
     const pct = Math.max(45, Math.min(88, design.qrSizePct)) / 100;
     if (design.qrShape === 'circle') {
-      // Round medallion like Screenshot 5! 46 mm diameter fits a crisp ~28–31 mm QR code at 75%!
       const diam = 46;
       basePaths = toPaths([makeCircle(0, 0, diam / 2, 72)]);
-      const maxInscribedSquare = diam * 0.707; // 32.5 mm max inside 46 mm circle
+      const maxInscribedSquare = diam * 0.707;
       const qrSizeMm = Math.max(18, Math.min(maxInscribedSquare - 1.2, diam * pct * 0.84));
-      const qrBuilt = buildSmartQrCodePaths(
+      const qrBuilt = buildSmartQrCodeGeometry(
         design.qrUrl,
         qrSizeMm,
         design.baseColor,
@@ -1369,12 +1463,14 @@ export function buildSingleKeychain(
       );
       qrInfo = qrBuilt.info;
       frontPaths = qrBuilt.paths;
+      qrManifoldRegions = qrBuilt.manifoldRegions;
+      qrYShift = 0;
     } else {
       const w = 44;
       const h = design.qrShowCaption ? 52 : 44;
       basePaths = toPaths([makeRoundedRect(w, h, 4.5, 0, 0, 10)]);
       const qrSizeMm = Math.max(20, Math.min(38, w * pct));
-      const qrBuilt = buildSmartQrCodePaths(
+      const qrBuilt = buildSmartQrCodeGeometry(
         design.qrUrl,
         qrSizeMm,
         design.baseColor,
@@ -1382,14 +1478,19 @@ export function buildSingleKeychain(
         design.qrRotateDeg,
       );
       qrInfo = qrBuilt.info;
-      const qrY = design.qrShowCaption ? 4.2 : 0;
-      const placedQr = translatePaths(qrBuilt.paths, 0, qrY);
+      qrYShift = design.qrShowCaption ? 4.2 : 0;
+      const placedQr = translatePaths(qrBuilt.paths, 0, qrYShift);
+      qrManifoldRegions = qrBuilt.manifoldRegions.map((reg) => ({
+        outer: reg.outer.map((p) => ({ x: p.x, y: p.y + qrYShift })),
+        holes: [],
+      }));
 
       if (design.qrShowCaption) {
         const labelFit = fitTextPaths(frontFont, primaryText, Math.min(design.textSize, 7.0), 36, 6.4);
         autoFitScale = labelFit.scaleRatio;
         const placedLabel = translatePaths(labelFit.paths, 0, -19.2);
         frontPaths = unionPaths(placedQr, placedLabel);
+        qrManifoldRegions.push(...pathsToRegions(placedLabel));
       } else {
         frontPaths = placedQr;
       }
@@ -1436,9 +1537,9 @@ export function buildSingleKeychain(
 
     const leftLapel: Point2D[] = [
       { x: -6.2, y: 20.5 },
-      { x: 1.5, y: 2.5 },
-      { x: -0.8, y: 1.5 },
       { x: -8.2, y: 19.5 },
+      { x: -0.8, y: 1.5 },
+      { x: 1.5, y: 2.5 },
     ];
     const rightLapel: Point2D[] = [
       { x: 6.2, y: 20.5 },
@@ -1541,7 +1642,16 @@ export function buildSingleKeychain(
   const baseRegions = pathsToRegions(basePaths);
   const baseMinusFrontRegions = pathsToRegions(baseMinusFrontPaths);
   const baseMinusBackRegions = pathsToRegions(baseMinusBackPaths);
-  const frontRegions = design.textStyle === 'engraved' ? [] : pathsToRegions(frontPaths);
+  const translatedQrRegions = qrManifoldRegions
+    ? qrManifoldRegions.map((reg) => ({
+        outer: reg.outer.map((p) => ({ x: p.x - totalBounds.cx, y: p.y - totalBounds.cy })),
+        holes: reg.holes.map((h) => h.map((p) => ({ x: p.x - totalBounds.cx, y: p.y - totalBounds.cy }))),
+      }))
+    : null;
+  const frontRegions =
+    design.textStyle === 'engraved'
+      ? []
+      : translatedQrRegions ?? pathsToRegions(frontPaths);
   const backRegions = pathsToRegions(backPaths);
 
   return {

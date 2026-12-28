@@ -5,6 +5,7 @@ import {
   FileCode2,
   FolderOpen,
   Layers,
+  Lock,
   Maximize2,
   RotateCcw,
   Save,
@@ -334,6 +335,44 @@ export function Sidebar({
                     <span>Flat Print View</span>
                   </label>
                 </div>
+                <div className="grid grid-cols-2 gap-2.5 pt-1">
+                  <div>
+                    <div className="mb-1 flex justify-between text-[10px]">
+                      <span className="font-medium text-slate-600">MX Socket</span>
+                      <span className="font-mono-nums font-bold text-slate-900">
+                        {state.mxSocketSizeMm.toFixed(2)} mm
+                      </span>
+                    </div>
+                    <input
+                      id="slider-mx-socket"
+                      type="range"
+                      min="13.6"
+                      max="14.4"
+                      step="0.05"
+                      value={state.mxSocketSizeMm}
+                      onChange={(e) => setField('mxSocketSizeMm', parseFloat(e.target.value))}
+                      className="studio-slider"
+                    />
+                  </div>
+                  <div>
+                    <div className="mb-1 flex justify-between text-[10px]">
+                      <span className="font-medium text-slate-600">MX Stem Slot</span>
+                      <span className="font-mono-nums font-bold text-slate-900">
+                        {state.mxStemSlotMm.toFixed(2)} mm
+                      </span>
+                    </div>
+                    <input
+                      id="slider-mx-stem"
+                      type="range"
+                      min="1.16"
+                      max="1.48"
+                      step="0.02"
+                      value={state.mxStemSlotMm}
+                      onChange={(e) => setField('mxStemSlotMm', parseFloat(e.target.value))}
+                      className="studio-slider"
+                    />
+                  </div>
+                </div>
                 <div className="text-[10px] leading-snug text-emerald-800">
                   Flat Print View &amp; .3MF/.STL exports place keycaps <strong>face-down</strong>{' '}
                   on the PEI plate (zero supports, zero floating MX stems, textured top finish, and
@@ -394,9 +433,9 @@ export function Sidebar({
                   </div>
                 )}
 
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-3">
                   <label className="flex items-center gap-2 text-[11px] font-semibold text-slate-700">
-                    <span>Inner Coin Color</span>
+                    <span>Inner Coin</span>
                     <input
                       type="color"
                       value={state.spinnerDiscColor}
@@ -404,20 +443,54 @@ export function Sidebar({
                       className="h-6 w-7 cursor-pointer rounded border border-slate-300"
                     />
                   </label>
-                  <span className="font-mono-nums text-[10px] font-semibold text-emerald-800">
-                    0.55 mm spin gap
-                  </span>
+                  <div className="flex-1">
+                    <div className="mb-1 flex justify-between text-[10px]">
+                      <span className="font-medium text-slate-600">Spin Clearance</span>
+                      <span className="font-mono-nums font-bold text-slate-900">
+                        {state.spinnerGapMm.toFixed(2)} mm
+                      </span>
+                    </div>
+                    <input
+                      id="slider-spinner-gap"
+                      type="range"
+                      min="0.35"
+                      max="0.85"
+                      step="0.05"
+                      value={state.spinnerGapMm}
+                      onChange={(e) => setField('spinnerGapMm', parseFloat(e.target.value))}
+                      className="studio-slider"
+                    />
+                  </div>
                 </div>
               </div>
             )}
 
-            {/* Articulated Print-in-Place Info */}
+            {/* Articulated Print-in-Place Info & Hinge Tolerance */}
             {state.templateId === 'articulated' && (
-              <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-2.5 text-[11px] leading-snug text-emerald-950">
-                <strong>Print-in-Place Wiggling Letters:</strong> Every letter prints as its own
-                moving piece connected by 3D interlocking pin-in-loop clevis hinges (0.47 mm radial
-                clearance, zero supports). Lower half uses <strong>Base Color</strong>, upper cap
-                uses <strong>Front Text Color</strong>.
+              <div className="space-y-2 rounded-xl border border-emerald-200 bg-emerald-50/40 p-2.5 text-[11px] leading-snug text-emerald-950">
+                <div>
+                  <strong>Print-in-Place Wiggling Letters:</strong> Every letter prints as its own
+                  moving piece joined by 3D pin-in-loop clevis hinges (zero supports). Lower half
+                  uses <strong>Base Color</strong>, upper cap uses <strong>Front Text Color</strong>.
+                </div>
+                <div>
+                  <div className="mb-1 flex justify-between text-[10px]">
+                    <span className="font-medium text-slate-700">Hinge Pin Clearance</span>
+                    <span className="font-mono-nums font-bold text-slate-900">
+                      {state.articulatedGapMm.toFixed(2)} mm
+                    </span>
+                  </div>
+                  <input
+                    id="slider-articulated-gap"
+                    type="range"
+                    min="0.30"
+                    max="0.70"
+                    step="0.05"
+                    value={state.articulatedGapMm}
+                    onChange={(e) => setField('articulatedGapMm', parseFloat(e.target.value))}
+                    className="studio-slider"
+                  />
+                </div>
               </div>
             )}
 
@@ -645,9 +718,48 @@ export function Sidebar({
         </SectionCard>
 
         {/* 4. Text Style & Bevel */}
-        <SectionCard num={4} title="Text Style & Bevel" badge={state.textStyle} defaultOpen={true}>
+        <SectionCard
+          num={4}
+          title="Text Style & Bevel"
+          badge={
+            state.templateId === 'clicker' || state.templateId === 'spinner'
+              ? 'Flush Inlay'
+              : state.templateId === 'articulated'
+                ? 'Two-Tone Raised'
+                : state.textStyle
+          }
+          defaultOpen={true}
+        >
           <div className="space-y-3">
-            <div className="grid grid-cols-3 gap-1.5">
+            {(state.templateId === 'clicker' ||
+              state.templateId === 'spinner' ||
+              state.templateId === 'articulated') && (
+              <div className="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-100 px-2.5 py-1.5 text-[11px] text-slate-600">
+                <span className="flex items-center gap-1.5 font-semibold text-slate-700">
+                  <Lock className="h-3.5 w-3.5 text-slate-500" />
+                  <span>
+                    {state.templateId === 'clicker'
+                      ? 'Flush PEI Keycap Inlay'
+                      : state.templateId === 'spinner'
+                        ? 'Flush Coin Inlay'
+                        : 'Two-Tone Raised Cap'}
+                  </span>
+                </span>
+                <span className="rounded bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-500">
+                  {tpl.shortLabel}
+                </span>
+              </div>
+            )}
+
+            <div
+              className={`grid grid-cols-3 gap-1.5 ${
+                state.templateId === 'clicker' ||
+                state.templateId === 'spinner' ||
+                state.templateId === 'articulated'
+                  ? 'pointer-events-none opacity-45'
+                  : ''
+              }`}
+            >
               {(
                 [
                   { id: 'raised', label: 'Raised', desc: 'Embossed' },
@@ -656,14 +768,19 @@ export function Sidebar({
                 ] as Array<{ id: TextStyle; label: string; desc: string }>
               ).map((st) => {
                 const active = state.textStyle === st.id;
+                const locked =
+                  state.templateId === 'clicker' ||
+                  state.templateId === 'spinner' ||
+                  state.templateId === 'articulated';
                 return (
                   <button
                     key={st.id}
                     id={`text-style-${st.id}`}
                     type="button"
+                    disabled={locked}
                     onClick={() => setField('textStyle', st.id)}
                     className={`rounded-xl border px-2 py-2 text-center transition-all ${
-                      active
+                      active && !locked
                         ? 'border-[#00AE42] bg-emerald-50 text-emerald-950'
                         : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
                     }`}
@@ -764,7 +881,7 @@ export function Sidebar({
         <SectionCard
           num={6}
           title="Size Controls"
-          badge={`${state.baseThickness.toFixed(1)} mm`}
+          badge={state.templateId === 'clicker' ? 'MX Std' : `${state.baseThickness.toFixed(1)} mm`}
           defaultOpen={true}
         >
           <div className="space-y-3">
@@ -787,42 +904,53 @@ export function Sidebar({
               />
             </div>
 
-            <div>
-              <div className="mb-1 flex justify-between text-xs">
-                <span className="font-medium text-slate-600">Base Thickness</span>
-                <span className="font-mono-nums font-semibold text-slate-900">
-                  {state.baseThickness.toFixed(1)} mm
-                </span>
+            {state.templateId === 'clicker' && (
+              <div className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-100 px-2.5 py-1.5 text-[11px] font-medium text-slate-600">
+                <Lock className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                <span>Housing &amp; keycap heights are locked to Cherry MX switch dimensions.</span>
               </div>
-              <input
-                id="slider-base-thickness"
-                type="range"
-                min="1.6"
-                max="6.0"
-                step="0.2"
-                value={state.baseThickness}
-                onChange={(e) => setField('baseThickness', parseFloat(e.target.value))}
-                className="studio-slider"
-              />
-            </div>
+            )}
 
-            <div>
-              <div className="mb-1 flex justify-between text-xs">
-                <span className="font-medium text-slate-600">Emboss / Cut Depth</span>
-                <span className="font-mono-nums font-semibold text-slate-900">
-                  {state.embossDepth.toFixed(1)} mm
-                </span>
+            <div className={state.templateId === 'clicker' ? 'pointer-events-none opacity-45 space-y-3' : 'space-y-3'}>
+              <div>
+                <div className="mb-1 flex justify-between text-xs">
+                  <span className="font-medium text-slate-600">Base Thickness</span>
+                  <span className="font-mono-nums font-semibold text-slate-900">
+                    {state.baseThickness.toFixed(1)} mm
+                  </span>
+                </div>
+                <input
+                  id="slider-base-thickness"
+                  type="range"
+                  min="1.6"
+                  max="6.0"
+                  step="0.2"
+                  disabled={state.templateId === 'clicker'}
+                  value={state.baseThickness}
+                  onChange={(e) => setField('baseThickness', parseFloat(e.target.value))}
+                  className="studio-slider"
+                />
               </div>
-              <input
-                id="slider-emboss-depth"
-                type="range"
-                min="0.4"
-                max="3.0"
-                step="0.2"
-                value={state.embossDepth}
-                onChange={(e) => setField('embossDepth', parseFloat(e.target.value))}
-                className="studio-slider"
-              />
+
+              <div>
+                <div className="mb-1 flex justify-between text-xs">
+                  <span className="font-medium text-slate-600">Emboss / Cut Depth</span>
+                  <span className="font-mono-nums font-semibold text-slate-900">
+                    {state.embossDepth.toFixed(1)} mm
+                  </span>
+                </div>
+                <input
+                  id="slider-emboss-depth"
+                  type="range"
+                  min="0.4"
+                  max="3.0"
+                  step="0.2"
+                  disabled={state.templateId === 'clicker'}
+                  value={state.embossDepth}
+                  onChange={(e) => setField('embossDepth', parseFloat(e.target.value))}
+                  className="studio-slider"
+                />
+              </div>
             </div>
           </div>
         </SectionCard>
@@ -1101,154 +1229,177 @@ export function Sidebar({
         <SectionCard
           num={11}
           title="Text on the Back (Bed-Side Inlay)"
-          badge={state.backTextEnabled ? 'On' : 'Off'}
+          badge={
+            state.templateId === 'articulated'
+              ? 'N/A'
+              : state.backTextEnabled
+                ? 'On'
+                : 'Off'
+          }
           defaultOpen={false}
         >
           <div className="space-y-3">
-            <label className="flex cursor-pointer items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
-              <div>
-                <div className="text-xs font-semibold text-slate-800">
-                  Enable Flush Bed-Side Back Text
-                </div>
-                <div className="text-[10px] text-slate-500">
-                  Ideal for phone numbers, shop IG, or year
-                </div>
+            {state.templateId === 'articulated' ? (
+              <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-100 px-3 py-2 text-xs text-slate-600">
+                <Lock className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                <span>
+                  Back text is unavailable on <strong>Articulated</strong> (individual moving
+                  letters).
+                </span>
               </div>
-              <input
-                id="toggle-back-text"
-                type="checkbox"
-                checked={state.backTextEnabled}
-                onChange={(e) => setField('backTextEnabled', e.target.checked)}
-                className="h-4 w-4 accent-[#00AE42]"
-              />
-            </label>
-
-            {state.backTextEnabled && (
+            ) : (
               <>
-                <div>
-                  <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-                    Back Text (one line per keychain, or single shared line)
-                  </label>
-                  <textarea
-                    rows={2}
-                    value={state.backTextContent}
-                    onChange={(e) => setField('backTextContent', e.target.value)}
-                    placeholder="@MYCRAFTSHOP"
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-900 focus:border-[#00AE42] focus:bg-white focus:outline-none"
+                <label className="flex cursor-pointer items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
+                  <div>
+                    <div className="text-xs font-semibold text-slate-800">
+                      Enable Flush Bed-Side Back Text
+                    </div>
+                    <div className="text-[10px] text-slate-500">
+                      {state.templateId === 'clicker'
+                        ? 'Prints flush into the solid bottom of the MX Clicker housing'
+                        : state.templateId === 'spinner'
+                          ? 'Prints flush on the back of the spinning coin'
+                          : 'Ideal for phone numbers, shop IG, or year'}
+                    </div>
+                  </div>
+                  <input
+                    id="toggle-back-text"
+                    type="checkbox"
+                    checked={state.backTextEnabled}
+                    onChange={(e) => setField('backTextEnabled', e.target.checked)}
+                    className="h-4 w-4 accent-[#00AE42]"
                   />
-                </div>
+                </label>
 
-                <div>
-                  <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-                    Back Font
-                  </label>
-                  <select
-                    value={state.backFontId}
-                    onChange={(e) => setField('backFontId', e.target.value as FontId)}
-                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800"
-                  >
-                    {STUDIO_FONTS.map((f) => (
-                      <option key={f.id} value={f.id}>
-                        {f.name} ({f.styleTag})
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                {state.backTextEnabled && (
+                  <>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                        Back Text (one line per keychain, or single shared line)
+                      </label>
+                      <textarea
+                        id="input-back-text"
+                        rows={2}
+                        value={state.backTextContent}
+                        onChange={(e) => setField('backTextContent', e.target.value)}
+                        placeholder="@MYCRAFTSHOP"
+                        className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-900 focus:border-[#00AE42] focus:bg-white focus:outline-none"
+                      />
+                    </div>
 
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <div className="mb-1 flex justify-between text-xs">
-                      <span className="text-slate-600">Size</span>
-                      <span className="font-mono-nums font-semibold">
-                        {state.backTextSize.toFixed(1)} mm
-                      </span>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                        Back Font
+                      </label>
+                      <select
+                        value={state.backFontId}
+                        onChange={(e) => setField('backFontId', e.target.value as FontId)}
+                        className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800"
+                      >
+                        {STUDIO_FONTS.map((f) => (
+                          <option key={f.id} value={f.id}>
+                            {f.name} ({f.styleTag})
+                          </option>
+                        ))}
+                      </select>
                     </div>
-                    <input
-                      type="range"
-                      min="3.5"
-                      max="14"
-                      step="0.5"
-                      value={state.backTextSize}
-                      onChange={(e) => setField('backTextSize', parseFloat(e.target.value))}
-                      className="studio-slider"
-                    />
-                  </div>
-                  <div>
-                    <div className="mb-1 flex justify-between text-xs">
-                      <span className="text-slate-600">Depth</span>
-                      <span className="font-mono-nums font-semibold">
-                        {state.backTextDepth.toFixed(1)} mm
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min="0.4"
-                      max="1.4"
-                      step="0.2"
-                      value={state.backTextDepth}
-                      onChange={(e) => setField('backTextDepth', parseFloat(e.target.value))}
-                      className="studio-slider"
-                    />
-                  </div>
-                </div>
 
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <div className="mb-1 flex justify-between text-xs">
-                      <span className="text-slate-600">Pos X</span>
-                      <span className="font-mono-nums font-semibold">
-                        {state.backOffsetX.toFixed(1)} mm
-                      </span>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <div className="mb-1 flex justify-between text-xs">
+                          <span className="text-slate-600">Size</span>
+                          <span className="font-mono-nums font-semibold">
+                            {state.backTextSize.toFixed(1)} mm
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min="3.5"
+                          max="14"
+                          step="0.5"
+                          value={state.backTextSize}
+                          onChange={(e) => setField('backTextSize', parseFloat(e.target.value))}
+                          className="studio-slider"
+                        />
+                      </div>
+                      <div>
+                        <div className="mb-1 flex justify-between text-xs">
+                          <span className="text-slate-600">Depth</span>
+                          <span className="font-mono-nums font-semibold">
+                            {state.backTextDepth.toFixed(1)} mm
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min="0.4"
+                          max="1.4"
+                          step="0.2"
+                          value={state.backTextDepth}
+                          onChange={(e) => setField('backTextDepth', parseFloat(e.target.value))}
+                          className="studio-slider"
+                        />
+                      </div>
                     </div>
-                    <input
-                      type="range"
-                      min="-15"
-                      max="15"
-                      step="0.5"
-                      value={state.backOffsetX}
-                      onChange={(e) => setField('backOffsetX', parseFloat(e.target.value))}
-                      className="studio-slider"
-                    />
-                  </div>
-                  <div>
-                    <div className="mb-1 flex justify-between text-xs">
-                      <span className="text-slate-600">Pos Y</span>
-                      <span className="font-mono-nums font-semibold">
-                        {state.backOffsetY.toFixed(1)} mm
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min="-15"
-                      max="15"
-                      step="0.5"
-                      value={state.backOffsetY}
-                      onChange={(e) => setField('backOffsetY', parseFloat(e.target.value))}
-                      className="studio-slider"
-                    />
-                  </div>
-                </div>
 
-                <div className="grid grid-cols-2 gap-2">
-                  <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700">
-                    <input
-                      type="checkbox"
-                      checked={state.backMirrorX}
-                      onChange={(e) => setField('backMirrorX', e.target.checked)}
-                      className="accent-[#00AE42]"
-                    />
-                    <span>Mirror L–R</span>
-                  </label>
-                  <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700">
-                    <input
-                      type="checkbox"
-                      checked={state.backMirrorY}
-                      onChange={(e) => setField('backMirrorY', e.target.checked)}
-                      className="accent-[#00AE42]"
-                    />
-                    <span>Mirror T–B</span>
-                  </label>
-                </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <div className="mb-1 flex justify-between text-xs">
+                          <span className="text-slate-600">Pos X</span>
+                          <span className="font-mono-nums font-semibold">
+                            {state.backOffsetX.toFixed(1)} mm
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min="-15"
+                          max="15"
+                          step="0.5"
+                          value={state.backOffsetX}
+                          onChange={(e) => setField('backOffsetX', parseFloat(e.target.value))}
+                          className="studio-slider"
+                        />
+                      </div>
+                      <div>
+                        <div className="mb-1 flex justify-between text-xs">
+                          <span className="text-slate-600">Pos Y</span>
+                          <span className="font-mono-nums font-semibold">
+                            {state.backOffsetY.toFixed(1)} mm
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min="-15"
+                          max="15"
+                          step="0.5"
+                          value={state.backOffsetY}
+                          onChange={(e) => setField('backOffsetY', parseFloat(e.target.value))}
+                          className="studio-slider"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={state.backMirrorX}
+                          onChange={(e) => setField('backMirrorX', e.target.checked)}
+                          className="accent-[#00AE42]"
+                        />
+                        <span>Mirror L–R</span>
+                      </label>
+                      <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={state.backMirrorY}
+                          onChange={(e) => setField('backMirrorY', e.target.checked)}
+                          className="accent-[#00AE42]"
+                        />
+                        <span>Mirror T–B</span>
+                      </label>
+                    </div>
+                  </>
+                )}
               </>
             )}
           </div>
@@ -1260,7 +1411,7 @@ export function Sidebar({
             <Sparkles className="h-3.5 w-3.5 text-[#00AE42]" />
             <span>Separate Aligned STLs (Multi-Extruder)</span>
           </div>
-          <div className="grid grid-cols-3 gap-1.5">
+          <div className={batchMeshes?.accent ? 'grid grid-cols-2 gap-1.5' : 'grid grid-cols-3 gap-1.5'}>
             <button
               id="btn-stl-base"
               type="button"
@@ -1288,6 +1439,16 @@ export function Sidebar({
             >
               Back Text STL
             </button>
+            {batchMeshes?.accent && (
+              <button
+                id="btn-stl-accent"
+                type="button"
+                onClick={() => onExportStl('accent')}
+                className="rounded-lg border border-slate-200 bg-white px-2 py-2 text-[11px] font-semibold text-slate-700 transition-colors hover:border-[#00AE42] hover:text-[#00AE42]"
+              >
+                {state.templateId === 'clicker' ? 'Keycaps STL' : 'Inner Coin STL'}
+              </button>
+            )}
           </div>
         </div>
       </div>

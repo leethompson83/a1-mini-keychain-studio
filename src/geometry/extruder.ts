@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { StudioDesignState } from '../store/useStudioStore';
-import { extrudeMechanicalPlan } from './mechanicalBuilder';
+import { extrudeMechanicalPlan, extrudeSlabRegions } from './mechanicalBuilder';
 import type { KeychainVectorModel, PlacedBatchItem, PolygonRegion } from './vectorBuilder';
 
 export interface ExtrudedKeychainMeshes {
@@ -33,43 +33,6 @@ export interface ExtrudedBatchMeshes {
   };
 }
 
-function regionsToShapes(regions: PolygonRegion[]): THREE.Shape[] {
-  const shapes: THREE.Shape[] = [];
-  for (const reg of regions) {
-    if (reg.outer.length < 3) continue;
-    const shape = new THREE.Shape();
-    shape.moveTo(reg.outer[0].x, reg.outer[0].y);
-    for (let i = 1; i < reg.outer.length; i++) {
-      shape.lineTo(reg.outer[i].x, reg.outer[i].y);
-    }
-    shape.closePath();
-
-    for (const holePts of reg.holes) {
-      if (holePts.length < 3) continue;
-      const hole = new THREE.Path();
-      hole.moveTo(holePts[0].x, holePts[0].y);
-      for (let i = 1; i < holePts.length; i++) {
-        hole.lineTo(holePts[i].x, holePts[i].y);
-      }
-      hole.closePath();
-      shape.holes.push(hole);
-    }
-    shapes.push(shape);
-  }
-  return shapes;
-}
-
-function normalizeGeometry(geo: THREE.BufferGeometry): THREE.BufferGeometry {
-  const nonIndexed = geo.index ? geo.toNonIndexed() : geo.clone();
-  for (const attr of Object.keys(nonIndexed.attributes)) {
-    if (attr !== 'position' && attr !== 'normal') {
-      nonIndexed.deleteAttribute(attr);
-    }
-  }
-  nonIndexed.computeVertexNormals();
-  return nonIndexed;
-}
-
 function safeMerge(geos: Array<THREE.BufferGeometry | null>): THREE.BufferGeometry | null {
   const valid = geos.filter((g): g is THREE.BufferGeometry => !!g && g.attributes.position.count > 0);
   if (valid.length === 0) return null;
@@ -81,54 +44,17 @@ function safeMerge(geos: Array<THREE.BufferGeometry | null>): THREE.BufferGeomet
   return merged;
 }
 
-function extrudeRegions(
+/**
+ * 100% mathematically manifold extrusion with optional top-edge chamfer.
+ * Delegates to extrudeSlabRegions (Clipper exact inset chamfer + non-horizontal earcut rotation).
+ */
+export function extrudeRegions(
   regions: PolygonRegion[],
   zStart: number,
   depth: number,
   topBevelMm = 0,
 ): THREE.BufferGeometry | null {
-  if (regions.length === 0 || depth <= 0.02) return null;
-  const shapes = regionsToShapes(regions);
-  if (shapes.length === 0) return null;
-
-  const bevel = Math.min(topBevelMm, 0.26);
-  const useTopBevelCap = bevel >= 0.06 && depth >= bevel * 2.4 + 0.2;
-
-  if (!useTopBevelCap) {
-    const geo = new THREE.ExtrudeGeometry(shapes, {
-      depth,
-      bevelEnabled: false,
-      curveSegments: 8,
-    });
-    geo.translate(0, 0, zStart);
-    const clean = normalizeGeometry(geo);
-    geo.dispose();
-    return clean;
-  }
-
-  const lower = new THREE.ExtrudeGeometry(shapes, {
-    depth: depth - bevel + 0.03,
-    bevelEnabled: false,
-    curveSegments: 8,
-  });
-  lower.translate(0, 0, zStart);
-
-  const capCore = 0.06;
-  const cap = new THREE.ExtrudeGeometry(shapes, {
-    depth: capCore,
-    bevelEnabled: true,
-    bevelThickness: bevel,
-    bevelSize: bevel * 0.65,
-    bevelOffset: -bevel * 0.65,
-    bevelSegments: 2,
-    curveSegments: 8,
-  });
-  cap.translate(0, 0, zStart + depth - bevel - capCore);
-
-  const merged = safeMerge([normalizeGeometry(lower), normalizeGeometry(cap)]);
-  lower.dispose();
-  cap.dispose();
-  return merged;
+  return extrudeSlabRegions(regions, zStart, depth, topBevelMm);
 }
 
 export function extrudeKeychainModel(
@@ -142,7 +68,7 @@ export function extrudeKeychainModel(
     return {
       base: mech.base,
       frontText: mech.frontText,
-      backText: null,
+      backText: mech.backText,
       accent: mech.accent,
     };
   }
@@ -159,34 +85,46 @@ export function extrudeKeychainModel(
   const previewEpsilon = options?.forExport ? 0 : 0.025;
 
   const baseParts: Array<THREE.BufferGeometry | null> = [];
-  const baseBevel = design.bevelEnabled ? 0.24 : 0;
-  // Never bevel 1mm QR code squares so every module stays razor-sharp and 100% manifold for scanning
+  const baseBevel = design.bevelEnabled && design.textStyle === 'raised' ? 0.22 : 0;
   const textBevel =
     design.bevelEnabled && design.textStyle === 'raised' && design.templateId !== 'logo_qr'
       ? 0.14
       : 0;
 
+  // Note: stacked base slabs intentionally overlap by 0.02 mm in Z so zero outer perimeter edges coincide!
   if (design.textStyle === 'raised') {
     if (hasBack && backD > 0) {
       baseParts.push(extrudeRegions(model.baseMinusBackRegions, 0, backD, 0));
-      baseParts.push(extrudeRegions(model.baseRegions, backD, H - backD, baseBevel));
+      baseParts.push(extrudeRegions(model.baseRegions, backD - 0.02, H - backD + 0.02, baseBevel));
     } else {
       baseParts.push(extrudeRegions(model.baseRegions, 0, H, baseBevel));
     }
   } else {
-    const topRecessStart = Math.max(backD + 0.2, H - D);
+    const topRecessStart = Math.max(backD + 0.25, H - D);
     if (hasBack && backD > 0) {
       baseParts.push(extrudeRegions(model.baseMinusBackRegions, 0, backD, 0));
-      if (topRecessStart > backD + 0.05) {
-        baseParts.push(extrudeRegions(model.baseRegions, backD, topRecessStart - backD, 0));
+      if (topRecessStart > backD + 0.06) {
+        baseParts.push(
+          extrudeRegions(model.baseRegions, backD - 0.02, topRecessStart - backD + 0.04, 0),
+        );
       }
       baseParts.push(
-        extrudeRegions(model.baseMinusFrontRegions, topRecessStart, H - topRecessStart, baseBevel),
+        extrudeRegions(
+          model.baseMinusFrontRegions,
+          topRecessStart,
+          H - topRecessStart,
+          0,
+        ),
       );
     } else {
-      baseParts.push(extrudeRegions(model.baseRegions, 0, topRecessStart, 0));
+      baseParts.push(extrudeRegions(model.baseRegions, 0, topRecessStart + 0.02, 0));
       baseParts.push(
-        extrudeRegions(model.baseMinusFrontRegions, topRecessStart, H - topRecessStart, baseBevel),
+        extrudeRegions(
+          model.baseMinusFrontRegions,
+          topRecessStart,
+          H - topRecessStart,
+          0,
+        ),
       );
     }
   }
@@ -198,7 +136,7 @@ export function extrudeKeychainModel(
     const overlap = options?.forExport ? 0.04 : 0;
     frontText = extrudeRegions(model.frontRegions, H - overlap, D + overlap, textBevel);
   } else if (design.textStyle === 'inlay' && model.frontRegions.length > 0) {
-    const topRecessStart = Math.max(backD + 0.2, H - D);
+    const topRecessStart = Math.max(backD + 0.25, H - D);
     frontText = extrudeRegions(
       model.frontRegions,
       topRecessStart,

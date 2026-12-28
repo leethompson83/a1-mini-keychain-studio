@@ -29,7 +29,7 @@ import {
 } from './vectorBuilder';
 
 export interface MechanicalSlab {
-  part: 'base' | 'frontText' | 'accent';
+  part: 'base' | 'frontText' | 'accent' | 'backText';
   regions: PolygonRegion[];
   zStart: number;
   depth: number;
@@ -48,6 +48,7 @@ export interface TaperedKeycapSpec {
   cornerRadius: number;
   /** True when laid face-down on Z=0 for support-free printing (zero floating MX stem!) */
   faceDown: boolean;
+  stemSlotMm: number;
   legendRegions: PolygonRegion[];
 }
 
@@ -83,6 +84,7 @@ export interface MechanicalKeychainMeshes {
   base: THREE.BufferGeometry | null;
   frontText: THREE.BufferGeometry | null;
   accent: THREE.BufferGeometry | null;
+  backText: THREE.BufferGeometry | null;
 }
 
 // ============================================================================
@@ -111,30 +113,123 @@ function safeMergeGeos(geos: Array<THREE.BufferGeometry | null>): THREE.BufferGe
   return merged;
 }
 
-function regionsToShapes(regions: PolygonRegion[]): THREE.Shape[] {
-  const shapes: THREE.Shape[] = [];
+function buildShapeFromRegion(reg: PolygonRegion, cosA: number, sinA: number): THREE.Shape | null {
+  if (reg.outer.length < 3) return null;
+  const shape = new THREE.Shape();
+  for (let i = 0; i < reg.outer.length; i++) {
+    const p = reg.outer[i];
+    const rx = p.x * cosA - p.y * sinA;
+    const ry = p.x * sinA + p.y * cosA;
+    if (i === 0) shape.moveTo(rx, ry);
+    else shape.lineTo(rx, ry);
+  }
+  shape.closePath();
+
+  for (const holePts of reg.holes) {
+    if (holePts.length < 3) continue;
+    const hole = new THREE.Path();
+    for (let i = 0; i < holePts.length; i++) {
+      const p = holePts[i];
+      const rx = p.x * cosA - p.y * sinA;
+      const ry = p.x * sinA + p.y * cosA;
+      if (i === 0) hole.moveTo(rx, ry);
+      else hole.lineTo(rx, ry);
+    }
+    hole.closePath();
+    shape.holes.push(hole);
+  }
+  return shape;
+}
+
+/**
+ * Picks a rotation angle that avoids aligning any polygon edge horizontally.
+ * Three.js's earcut casts strictly horizontal (-X) rays to bridge holes; if two holes
+ * or a hole and an outer edge share a horizontal line, earcut's collinear filter can
+ * drop bridge endpoints and leave boundary T-junctions on caps. Rotating to a non-edge
+ * angle before extrusion and rotating the resulting mesh back eliminates this 100%.
+ */
+function pickNonParallelAngle(reg: PolygonRegion): number {
+  const edgeAngles: number[] = [];
+  const collect = (loop: Point2D[]) => {
+    for (let i = 0; i < loop.length; i++) {
+      const a = loop[i];
+      const b = loop[(i + 1) % loop.length];
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      if (dx * dx + dy * dy < 1e-8) continue;
+      let ang = Math.atan2(dy, dx) % Math.PI;
+      if (ang < 0) ang += Math.PI;
+      edgeAngles.push(ang);
+    }
+  };
+  collect(reg.outer);
+  for (const h of reg.holes) collect(h);
+
+  const candidates = [0.13719, 0.29147, 0.48391, 0.67123, 0.89127, 1.11379, 1.37913];
+  let bestAngle = candidates[0];
+  let bestMinDist = -1;
+
+  for (const cand of candidates) {
+    // Rotating the polygon by +cand rotates an edge of angle `a` to `a + cand`.
+    // It becomes horizontal when `(a + cand) mod PI == 0`, i.e., `a == (PI - cand) mod PI`.
+    const badTarget = (Math.PI - cand) % Math.PI;
+    let minDist = Math.PI;
+    for (let i = 0; i < edgeAngles.length; i++) {
+      let d = Math.abs(edgeAngles[i] - badTarget);
+      if (d > Math.PI / 2) d = Math.PI - d;
+      if (d < minDist) minDist = d;
+    }
+    if (minDist > bestMinDist) {
+      bestMinDist = minDist;
+      bestAngle = cand;
+    }
+  }
+  return bestAngle;
+}
+
+function extrudeFlatRegions(
+  regions: PolygonRegion[],
+  zStart: number,
+  depth: number,
+): THREE.BufferGeometry | null {
+  if (regions.length === 0 || depth <= 0.02) return null;
+
+  const noHoleShapes: THREE.Shape[] = [];
+  const parts: Array<THREE.BufferGeometry | null> = [];
+
   for (const reg of regions) {
     if (reg.outer.length < 3) continue;
-    const shape = new THREE.Shape();
-    shape.moveTo(reg.outer[0].x, reg.outer[0].y);
-    for (let i = 1; i < reg.outer.length; i++) {
-      shape.lineTo(reg.outer[i].x, reg.outer[i].y);
+    if (reg.holes.length === 0) {
+      const shape = buildShapeFromRegion(reg, 1, 0);
+      if (shape) noHoleShapes.push(shape);
+    } else {
+      const theta = pickNonParallelAngle(reg);
+      const shape = buildShapeFromRegion(reg, Math.cos(theta), Math.sin(theta));
+      if (!shape) continue;
+      const geo = new THREE.ExtrudeGeometry(shape, {
+        depth,
+        bevelEnabled: false,
+        curveSegments: 8,
+      });
+      geo.rotateZ(-theta);
+      geo.translate(0, 0, zStart);
+      parts.push(normalizeGeo(geo));
+      geo.dispose();
     }
-    shape.closePath();
-
-    for (const holePts of reg.holes) {
-      if (holePts.length < 3) continue;
-      const hole = new THREE.Path();
-      hole.moveTo(holePts[0].x, holePts[0].y);
-      for (let i = 1; i < holePts.length; i++) {
-        hole.lineTo(holePts[i].x, holePts[i].y);
-      }
-      hole.closePath();
-      shape.holes.push(hole);
-    }
-    shapes.push(shape);
   }
-  return shapes;
+
+  if (noHoleShapes.length > 0) {
+    const geo = new THREE.ExtrudeGeometry(noHoleShapes, {
+      depth,
+      bevelEnabled: false,
+      curveSegments: 8,
+    });
+    geo.translate(0, 0, zStart);
+    parts.push(normalizeGeo(geo));
+    geo.dispose();
+  }
+
+  return safeMergeGeos(parts);
 }
 
 /**
@@ -147,51 +242,27 @@ export function extrudeSlabRegions(
   topBevelMm = 0,
 ): THREE.BufferGeometry | null {
   if (regions.length === 0 || depth <= 0.02) return null;
-  const shapes = regionsToShapes(regions);
-  if (shapes.length === 0) return null;
 
-  const bevel = Math.min(topBevelMm, 0.28);
-  // Only add a separate clean top bevel cap when slab is tall enough to bury the cap's bottom bevel cleanly inside
-  const useTopBevelCap = bevel >= 0.06 && depth >= bevel * 2.4 + 0.2;
+  const bevel = Math.min(topBevelMm, 0.24);
+  const useTopChamfer = bevel >= 0.08 && depth >= bevel * 2.2 + 0.25;
 
-  if (!useTopBevelCap) {
-    const geo = new THREE.ExtrudeGeometry(shapes, {
-      depth,
-      bevelEnabled: false,
-      curveSegments: 8,
-    });
-    geo.translate(0, 0, zStart);
-    const clean = normalizeGeo(geo);
-    geo.dispose();
-    return clean;
+  if (!useTopChamfer) {
+    return extrudeFlatRegions(regions, zStart, depth);
   }
 
-  // Lower flat-bottomed prism (100% flush on zStart; extends slightly past cap base so zero perimeter edges coincide!)
-  const coreHeight = depth - bevel + 0.03;
-  const lower = new THREE.ExtrudeGeometry(shapes, {
-    depth: coreHeight,
-    bevelEnabled: false,
-    curveSegments: 8,
-  });
-  lower.translate(0, 0, zStart);
+  const rawPaths = toPaths(regions.flatMap((r) => [r.outer, ...r.holes]));
+  const insetPaths = inflatePathsRound(rawPaths, -bevel * 0.72, 0.025);
+  const insetRegions = pathsToRegions(insetPaths);
 
-  // Upper watertight beveled cap whose bottom bevel sits cleanly inside `lower` (zero shared vertices/edges!)
-  const capCore = 0.06;
-  const cap = new THREE.ExtrudeGeometry(shapes, {
-    depth: capCore,
-    bevelEnabled: true,
-    bevelThickness: bevel,
-    bevelSize: bevel * 0.65,
-    bevelOffset: -bevel * 0.65,
-    bevelSegments: 2,
-    curveSegments: 8,
-  });
-  cap.translate(0, 0, zStart + depth - bevel - capCore);
+  if (insetRegions.length === 0) {
+    return extrudeFlatRegions(regions, zStart, depth);
+  }
 
-  const merged = safeMergeGeos([normalizeGeo(lower), normalizeGeo(cap)]);
-  lower.dispose();
-  cap.dispose();
-  return merged;
+  const bodyH = depth - bevel;
+  const lower = extrudeFlatRegions(regions, zStart, bodyH);
+  const upper = extrudeFlatRegions(insetRegions, zStart + bodyH - 0.03, bevel + 0.03);
+
+  return safeMergeGeos([lower, upper]);
 }
 
 /** Deduplicate consecutive identical vertices so lofted shells never create zero-length edges */
@@ -333,10 +404,11 @@ function buildTaperedMxKeycapGeometry(spec: TaperedKeycapSpec): THREE.BufferGeom
   const legendPaths = toPaths(spec.legendRegions.flatMap((r) => [r.outer, ...r.holes]));
   const faceWithLegendCut = legendPaths.length > 0 ? diffPaths(topFacePoly, legendPaths) : topFacePoly;
 
-  // MX Cross-Stem (+) profile
+  // MX Cross-Stem (+) profile with user-tunable slot width
+  const slotW = Math.max(1.1, Math.min(1.6, spec.stemSlotMm));
   const stemOuter = toPaths([makeCircle(spec.cx, spec.cy, 2.75, 28)]);
-  const stemCrossH = makeRoundedRect(4.18, 1.28, 0.12, spec.cx, spec.cy, 3);
-  const stemCrossV = makeRoundedRect(1.28, 4.18, 0.12, spec.cx, spec.cy, 3);
+  const stemCrossH = makeRoundedRect(4.18, slotW, 0.12, spec.cx, spec.cy, 3);
+  const stemCrossV = makeRoundedRect(slotW, 4.18, 0.12, spec.cx, spec.cy, 3);
   const mxStem = diffPaths(stemOuter, unionPaths(toPaths([stemCrossH]), toPaths([stemCrossV])));
 
   if (spec.faceDown) {
@@ -552,10 +624,39 @@ function attachClickerEyelet(
   return diffPaths(unionPaths(outerPath, toPaths([ring, bridge])), toPaths([hole]));
 }
 
+/**
+ * Builds flush bed-side back text paths clipped safely inside a target bottom zone.
+ */
+function buildMechanicalBackTextPaths(
+  design: StudioDesignState,
+  backText: string,
+  backFont: opentype.Font,
+  safeZonePaths: ReturnType<typeof toPaths>,
+  centerX: number,
+  centerY: number,
+): ReturnType<typeof toPaths> {
+  if (!design.backTextEnabled || !backText.trim()) return [];
+  const rawBack = textToPaths(backFont, backText.trim(), design.backTextSize);
+  if (rawBack.length === 0) return [];
+  const sx = design.backMirrorX ? 1 : -1;
+  const sy = design.backMirrorY ? -1 : 1;
+  let transformed = scalePaths(rawBack, sx, sy);
+  const tb = getPathsBounds(transformed);
+  transformed = translatePaths(
+    transformed,
+    centerX - tb.cx + design.backOffsetX,
+    centerY - tb.cy + design.backOffsetY,
+  );
+  const insetZone = inflatePathsRound(safeZonePaths, -1.0, 0.025);
+  return intersectPaths(transformed, insetZone.length > 0 ? insetZone : safeZonePaths);
+}
+
 export function buildClickerMechanical(
   design: StudioDesignState,
   name: string,
+  backText: string,
   frontFont: opentype.Font,
+  backFont: opentype.Font,
   forExport: boolean,
 ): MechanicalAssemblyPlan {
   const slabs: MechanicalSlab[] = [];
@@ -563,17 +664,16 @@ export function buildClickerMechanical(
   const housingChamfers: HousingChamferSpec[] = [];
   const printFlat = forExport || design.clickerPrintFlat;
 
-  // Real Cherry MX switch dimensions (support-free outward-stepping closed-bottom housing!):
-  // - Z = 0.0 .. 1.4 mm : 100% SOLID CLOSED BOTTOM FLOOR (no exposed pins!)
-  // - Z = 1.4 .. 4.8 mm : 11.2 x 11.2 mm center pin/peg relief pit (3.4 mm deep clears 3.3 mm MX pins & peg)
-  //                       surrounded by solid internal ledges supporting the flat bottom of the MX switch body!
-  // - Z = 4.8 .. 9.8 mm : 14.0 x 14.0 mm precision MX switch socket well (5.0 mm tall matches MX lower body!)
-  // - Z = 9.8 .. 14.0 mm: Outer protective bezel rim (switch mounting flange sits solidly on the Z=9.8 mm shelf!)
-  const PITCH = 19.05; // Standard 1U Cherry MX switch spacing (mm)
-  const FLOOR_H = 1.4;
-  const PIN_PIT_TOP_Z = 4.8; // 3.4 mm deep pin/center-peg relief pit
-  const FLANGE_SHELF_Z = 9.8; // 5.0 mm deep 14.0x14.0 mm MX switch body socket
-  const BEZEL_TOP_Z = 14.0; // 4.2 mm tall protective outer collar framing keycaps
+  const PITCH = 19.05;
+  const socketMm = Math.max(13.5, Math.min(14.6, design.mxSocketSizeMm));
+  const stemSlotMm = Math.max(1.1, Math.min(1.6, design.mxStemSlotMm));
+  const hasBackInput = design.backTextEnabled && backText.trim().length > 0;
+  const backD = hasBackInput ? Math.min(Math.max(0.4, design.backTextDepth), 1.0) : 0;
+  const FLOOR_H = Math.max(1.4, backD + 0.8);
+  const PIN_PIT_TOP_Z = FLOOR_H + 3.4; // 3.4 mm deep pin/center-peg relief pit
+  const FLANGE_SHELF_Z = PIN_PIT_TOP_Z + 5.0; // 5.0 mm deep MX switch body socket
+  const BEZEL_TOP_Z = FLANGE_SHELF_Z + 4.2;
+  const previewBackEps = forExport ? 0 : 0.025;
 
   if (design.clickerMode === 'row') {
     const keys = parseClickerKeyLabels(name);
@@ -597,21 +697,53 @@ export function buildClickerMechanical(
     for (let i = 0; i < numKeys; i++) {
       const kx = (i - (numKeys - 1) / 2) * PITCH + shiftX;
       keyCentersX.push(kx);
-      // 11.2 x 11.2 mm center pit clears the 4 mm center peg + 2 copper pins while leaving 1.4 mm support ledges around the rim!
       pinReliefPits.push(makeRoundedRect(11.2, 11.2, 1.0, kx, shiftY, 4));
-      // Exact 14.0 x 14.0 mm snug MX switch body socket (5.0 mm deep right up to the switch mounting flange!)
-      mxSwitchWells.push(makeRoundedRect(14.0, 14.0, 0.35, kx, shiftY, 3));
+      mxSwitchWells.push(makeRoundedRect(socketMm, socketMm, 0.35, kx, shiftY, 3));
     }
 
-    // 1. SOLID CLOSED BOTTOM FLOOR + fused keyring eyelet (Z = 0.0 .. 1.4 mm)
-    slabs.push({
-      part: 'base',
-      regions: pathsToRegions(centeredOuterEyelet),
-      zStart: 0,
-      depth: FLOOR_H,
-    });
+    // Optional Flush Bed-Side Back Text inlaid right into the solid bottom floor of the housing!
+    const backPaths = buildMechanicalBackTextPaths(
+      design,
+      backText,
+      backFont,
+      centeredOuter,
+      shiftX,
+      shiftY,
+    );
 
-    // 2. Pin-relief pit & internal MX switch-body support ledges + eyelet wall (Z = 1.4 .. 4.8 mm)
+    if (backPaths.length > 0 && backD > 0) {
+      // Bottom floor collar surrounding flush back text (Z = 0 .. backD)
+      slabs.push({
+        part: 'base',
+        regions: pathsToRegions(diffPaths(centeredOuterEyelet, backPaths)),
+        zStart: 0,
+        depth: backD,
+      });
+      // Solid floor roof sealing above back text (Z = backD - 0.02 .. FLOOR_H)
+      slabs.push({
+        part: 'base',
+        regions: pathsToRegions(centeredOuterEyelet),
+        zStart: backD - 0.02,
+        depth: FLOOR_H - backD + 0.02,
+      });
+      // Flush bed-side Back Text inlay (Z = 0 .. backD)
+      slabs.push({
+        part: 'backText',
+        regions: pathsToRegions(backPaths),
+        zStart: -previewBackEps,
+        depth: backD + previewBackEps,
+      });
+    } else {
+      // 1. SOLID CLOSED BOTTOM FLOOR + fused keyring eyelet (Z = 0.0 .. FLOOR_H)
+      slabs.push({
+        part: 'base',
+        regions: pathsToRegions(centeredOuterEyelet),
+        zStart: 0,
+        depth: FLOOR_H,
+      });
+    }
+
+    // 2. Pin-relief pit & internal MX switch-body support ledges + eyelet wall
     slabs.push({
       part: 'base',
       regions: pathsToRegions(diffPaths(centeredOuterEyelet, toPaths(pinReliefPits))),
@@ -619,7 +751,7 @@ export function buildClickerMechanical(
       depth: PIN_PIT_TOP_Z - FLOOR_H + 0.02,
     });
 
-    // 3. Precision 14.0 x 14.0 mm MX switch socket walls (Z = 4.8 .. 9.8 mm, flange rests solidly on Z = 9.8!)
+    // 3. Precision MX switch socket walls (flange rests solidly on Z = FLANGE_SHELF_Z)
     slabs.push({
       part: 'base',
       regions: pathsToRegions(diffPaths(centeredOuter, toPaths(mxSwitchWells))),
@@ -627,7 +759,7 @@ export function buildClickerMechanical(
       depth: FLANGE_SHELF_Z - PIN_PIT_TOP_Z + 0.02,
     });
 
-    // 4. Outer protective bezel collar rim around the keycaps (Z = 9.8 .. 14.0 mm)
+    // 4. Outer protective bezel collar rim around the keycaps
     const bezelInner = toPaths([
       makeRoundedRect(numKeys * PITCH + 0.6, 19.6, 2.2, shiftX, shiftY, 8),
     ]);
@@ -636,7 +768,7 @@ export function buildClickerMechanical(
       regions: pathsToRegions(diffPaths(centeredOuter, bezelInner)),
       zStart: FLANGE_SHELF_Z - 0.02,
       depth: BEZEL_TOP_Z - FLANGE_SHELF_Z + 0.02,
-      bevelMm: 0.22,
+      bevelMm: design.bevelEnabled ? 0.22 : 0,
     });
 
     // 5. Smooth-Walled Tapered 3D MX Keycaps + Multi-Color Legends!
@@ -657,7 +789,7 @@ export function buildClickerMechanical(
 
       const fit = fitTextPaths(frontFont, label, label.length === 1 ? 10.2 : 6.8, 10.6, 9.6);
       minAuto = Math.min(minAuto, fit.scaleRatio);
-      const orientedLegend = printFlat ? scalePaths(fit.paths, 1, -1) : fit.paths;
+      const orientedLegend = printFlat ? scalePaths(fit.paths, -1, 1) : fit.paths;
       const placedLegend = translatePaths(orientedLegend, kx, ky);
       const legendRegions = pathsToRegions(placedLegend);
 
@@ -672,6 +804,7 @@ export function buildClickerMechanical(
         height: capH,
         cornerRadius: 2.0,
         faceDown: printFlat,
+        stemSlotMm,
         legendRegions,
       });
 
@@ -753,46 +886,64 @@ export function buildClickerMechanical(
   const cBezelOpen = translatePaths(bezelOpening, sx, sy);
 
   const pinReliefPit = toPaths([makeRoundedRect(11.2, 11.2, 1.0, sx, sy, 4)]);
-  const mxSwitchWell = toPaths([makeRoundedRect(14.0, 14.0, 0.35, sx, sy, 3)]);
+  const mxSwitchWell = toPaths([makeRoundedRect(socketMm, socketMm, 0.35, sx, sy, 3)]);
 
-  // 1. Solid closed bottom floor + eyelet (Z = 0.0 .. 1.4 mm)
-  slabs.push({
-    part: 'base',
-    regions: pathsToRegions(cHousingEyelet),
-    zStart: 0,
-    depth: FLOOR_H,
-  });
-  // 2. Pin-relief pit & internal switch-body support ledges + eyelet wall (Z = 1.4 .. 4.8 mm)
+  const backPaths = buildMechanicalBackTextPaths(design, backText, backFont, cHousing, sx, sy);
+  if (backPaths.length > 0 && backD > 0) {
+    slabs.push({
+      part: 'base',
+      regions: pathsToRegions(diffPaths(cHousingEyelet, backPaths)),
+      zStart: 0,
+      depth: backD,
+    });
+    slabs.push({
+      part: 'base',
+      regions: pathsToRegions(cHousingEyelet),
+      zStart: backD - 0.02,
+      depth: FLOOR_H - backD + 0.02,
+    });
+    slabs.push({
+      part: 'backText',
+      regions: pathsToRegions(backPaths),
+      zStart: -previewBackEps,
+      depth: backD + previewBackEps,
+    });
+  } else {
+    slabs.push({
+      part: 'base',
+      regions: pathsToRegions(cHousingEyelet),
+      zStart: 0,
+      depth: FLOOR_H,
+    });
+  }
+
   slabs.push({
     part: 'base',
     regions: pathsToRegions(diffPaths(cHousingEyelet, pinReliefPit)),
     zStart: FLOOR_H - 0.02,
     depth: PIN_PIT_TOP_Z - FLOOR_H + 0.02,
   });
-  // 3. Precision 14.0 x 14.0 mm MX switch socket walls (Z = 4.8 .. 9.8 mm)
   slabs.push({
     part: 'base',
     regions: pathsToRegions(diffPaths(cHousing, mxSwitchWell)),
     zStart: PIN_PIT_TOP_Z - 0.02,
     depth: FLANGE_SHELF_Z - PIN_PIT_TOP_Z + 0.02,
   });
-  // 4. Outer protective bezel collar rim (Z = 9.8 .. 14.0 mm)
   slabs.push({
     part: 'base',
     regions: pathsToRegions(diffPaths(cHousing, cBezelOpen)),
     zStart: FLANGE_SHELF_Z - 0.02,
     depth: BEZEL_TOP_Z - FLANGE_SHELF_Z + 0.02,
-    bevelMm: 0.22,
+    bevelMm: design.bevelEnabled ? 0.22 : 0,
   });
 
-  // Shaped Picture Keycap: flips FACE-DOWN on Z = 0 when printing flat so MX cross-stem grows UPWARD!
   const capH = 7.4;
   const capShiftX = sx + (printFlat ? hb.width / 2 + 16 : 0);
   const capShiftY = sy;
   const capZ0 = printFlat ? 0 : FLANGE_SHELF_Z + 1.0;
 
-  const orientedOuter = printFlat ? scalePaths(capOuter, 1, -1) : capOuter;
-  const orientedIcon = printFlat ? scalePaths(iconCentered, 1, -1) : iconCentered;
+  const orientedOuter = printFlat ? scalePaths(capOuter, -1, 1) : capOuter;
+  const orientedIcon = printFlat ? scalePaths(iconCentered, -1, 1) : iconCentered;
   const placedCapOuter = translatePaths(orientedOuter, capShiftX, capShiftY);
   const placedCapHollow = diffPaths(
     placedCapOuter,
@@ -803,73 +954,23 @@ export function buildClickerMechanical(
 
   const stemOut = toPaths([makeCircle(capShiftX, capShiftY, 2.75, 28)]);
   const stemX = unionPaths(
-    toPaths([makeRoundedRect(4.18, 1.28, 0.12, capShiftX, capShiftY, 3)]),
-    toPaths([makeRoundedRect(1.28, 4.18, 0.12, capShiftX, capShiftY, 3)]),
+    toPaths([makeRoundedRect(4.18, stemSlotMm, 0.12, capShiftX, capShiftY, 3)]),
+    toPaths([makeRoundedRect(stemSlotMm, 4.18, 0.12, capShiftX, capShiftY, 3)]),
   );
   const mxStemRegions = pathsToRegions(diffPaths(stemOut, stemX));
 
   if (printFlat) {
-    slabs.push({
-      part: 'accent',
-      regions: pathsToRegions(capTopRim),
-      zStart: 0,
-      depth: 0.65,
-    });
-    slabs.push({
-      part: 'frontText',
-      regions: pathsToRegions(placedIcon),
-      zStart: 0,
-      depth: 0.65,
-    });
-    slabs.push({
-      part: 'accent',
-      regions: pathsToRegions(placedCapOuter),
-      zStart: 0.63,
-      depth: 0.97,
-    });
-    slabs.push({
-      part: 'accent',
-      regions: pathsToRegions(placedCapHollow),
-      zStart: 1.56,
-      depth: capH - 1.56,
-    });
-    slabs.push({
-      part: 'accent',
-      regions: mxStemRegions,
-      zStart: 1.56,
-      depth: capH - 2.1,
-    });
+    slabs.push({ part: 'accent', regions: pathsToRegions(capTopRim), zStart: 0, depth: 0.65 });
+    slabs.push({ part: 'frontText', regions: pathsToRegions(placedIcon), zStart: 0, depth: 0.65 });
+    slabs.push({ part: 'accent', regions: pathsToRegions(placedCapOuter), zStart: 0.63, depth: 0.97 });
+    slabs.push({ part: 'accent', regions: pathsToRegions(placedCapHollow), zStart: 1.56, depth: capH - 1.56 });
+    slabs.push({ part: 'accent', regions: mxStemRegions, zStart: 1.56, depth: capH - 2.1 });
   } else {
-    slabs.push({
-      part: 'accent',
-      regions: pathsToRegions(placedCapHollow),
-      zStart: capZ0,
-      depth: capH - 1.5,
-    });
-    slabs.push({
-      part: 'accent',
-      regions: pathsToRegions(placedCapOuter),
-      zStart: capZ0 + capH - 1.55,
-      depth: 0.95,
-    });
-    slabs.push({
-      part: 'accent',
-      regions: pathsToRegions(capTopRim),
-      zStart: capZ0 + capH - 0.65,
-      depth: 0.65,
-    });
-    slabs.push({
-      part: 'accent',
-      regions: mxStemRegions,
-      zStart: capZ0 + 0.5,
-      depth: capH - 2.0,
-    });
-    slabs.push({
-      part: 'frontText',
-      regions: pathsToRegions(placedIcon),
-      zStart: capZ0 + capH - 0.65,
-      depth: 0.72,
-    });
+    slabs.push({ part: 'accent', regions: pathsToRegions(placedCapHollow), zStart: capZ0, depth: capH - 1.5 });
+    slabs.push({ part: 'accent', regions: pathsToRegions(placedCapOuter), zStart: capZ0 + capH - 1.55, depth: 0.95 });
+    slabs.push({ part: 'accent', regions: pathsToRegions(capTopRim), zStart: capZ0 + capH - 0.65, depth: 0.65 });
+    slabs.push({ part: 'accent', regions: mxStemRegions, zStart: capZ0 + 0.5, depth: capH - 2.0 });
+    slabs.push({ part: 'frontText', regions: pathsToRegions(placedIcon), zStart: capZ0 + capH - 0.65, depth: 0.72 });
   }
 
   const assembledBounds = getPathsBounds(cHousingEyelet);
@@ -899,22 +1000,25 @@ export function buildClickerMechanical(
 }
 
 // ============================================================================
-// 2. TRUE PRINT-IN-PLACE COIN / GIMBAL FIDGET SPINNER
+// 2. TRUE PRINT-IN-PLACE COIN / GIMBAL FIDGET SPINNER (Supports Double-Sided Back Text!)
 // ============================================================================
 
 export function buildSpinnerMechanical(
   design: StudioDesignState,
   name: string,
+  backText: string,
   frontFont: opentype.Font,
   scriptFont: opentype.Font,
+  backFont: opentype.Font,
   forExport: boolean,
 ): MechanicalAssemblyPlan {
   const slabs: MechanicalSlab[] = [];
-  const H = Math.max(4.4, design.baseThickness);
+  const H = Math.max(4.6, design.baseThickness);
   const R_OUT = 23.0;
   const R_IN = 18.2;
-  const CLEARANCE = 0.55;
+  const CLEARANCE = Math.max(0.35, Math.min(0.85, design.spinnerGapMm));
   const R_DISC = R_IN - CLEARANCE;
+  const previewBackEps = forExport ? 0 : 0.025;
 
   const ringOuter = toPaths([makeCircle(0, 0, R_OUT, 72)]);
   const ringInner = toPaths([makeCircle(0, 0, R_IN, 64)]);
@@ -960,8 +1064,8 @@ export function buildSpinnerMechanical(
   });
 
   const pinLen = 2.0;
-  const pinZ0 = H * 0.33;
-  const pinH = H * 0.34;
+  const pinZ0 = H * 0.34;
+  const pinH = H * 0.32;
   const leftPin = makeCapsule({ x: cx - R_IN - 1.2, y: cy }, { x: cx - (R_IN - pinLen), y: cy }, 1.15, 10);
   const rightPin = makeCapsule({ x: cx + R_IN + 1.2, y: cy }, { x: cx + (R_IN - pinLen), y: cy }, 1.15, 10);
   slabs.push({
@@ -995,24 +1099,50 @@ export function buildSpinnerMechanical(
   const safeGraphicZone = toPaths([makeCircle(cx, cy, R_DISC - 1.2, 60)]);
   const clippedGraphic = intersectPaths(placedGraphic, safeGraphicZone);
 
-  const botH = H * 0.26;
-  slabs.push({
-    part: 'accent',
-    regions: pathsToRegions(discCircle),
-    zStart: 0,
-    depth: botH,
-  });
+  // Bottom slab of spinning coin (supports Flush Bed-Side Back Text!)
+  const botH = H * 0.27;
+  const backPaths = buildMechanicalBackTextPaths(design, backText, backFont, discCircle, cx, cy);
+  const backD = backPaths.length > 0 ? Math.min(Math.max(0.4, design.backTextDepth), botH - 0.35) : 0;
 
+  if (backPaths.length > 0 && backD > 0) {
+    slabs.push({
+      part: 'accent',
+      regions: pathsToRegions(diffPaths(discCircle, backPaths)),
+      zStart: 0,
+      depth: backD,
+    });
+    slabs.push({
+      part: 'accent',
+      regions: pathsToRegions(discCircle),
+      zStart: backD - 0.02,
+      depth: botH - backD + 0.02,
+    });
+    slabs.push({
+      part: 'backText',
+      regions: pathsToRegions(backPaths),
+      zStart: -previewBackEps,
+      depth: backD + previewBackEps,
+    });
+  } else {
+    slabs.push({
+      part: 'accent',
+      regions: pathsToRegions(discCircle),
+      zStart: 0,
+      depth: botH,
+    });
+  }
+
+  const socketClearance = Math.max(0.35, CLEARANCE * 0.85);
   const leftSocket = makeCapsule(
     { x: cx - (R_DISC + 1.0), y: cy },
-    { x: cx - (R_IN - pinLen - 0.55), y: cy },
-    1.62,
+    { x: cx - (R_IN - pinLen - socketClearance), y: cy },
+    1.15 + socketClearance,
     10,
   );
   const rightSocket = makeCapsule(
     { x: cx + (R_DISC + 1.0), y: cy },
-    { x: cx + (R_IN - pinLen - 0.55), y: cy },
-    1.62,
+    { x: cx + (R_IN - pinLen - socketClearance), y: cy },
+    1.15 + socketClearance,
     10,
   );
   const midDisc = diffPaths(discCircle, toPaths([leftSocket, rightSocket]));
@@ -1020,31 +1150,30 @@ export function buildSpinnerMechanical(
     part: 'accent',
     regions: pathsToRegions(midDisc),
     zStart: botH - 0.02,
-    depth: H * 0.74 - botH + 0.04,
+    depth: H * 0.73 - botH + 0.04,
   });
 
   const inlayDepth = Math.min(0.8, H * 0.22);
   const topSolidEnd = H - inlayDepth;
-  if (topSolidEnd > H * 0.74 + 0.05) {
+  if (topSolidEnd > H * 0.73 + 0.05) {
     slabs.push({
       part: 'accent',
       regions: pathsToRegions(discCircle),
-      zStart: H * 0.74 - 0.02,
-      depth: topSolidEnd - H * 0.74 + 0.04,
+      zStart: H * 0.73 - 0.02,
+      depth: topSolidEnd - H * 0.73 + 0.04,
     });
   }
   const discTopAroundGraphic = diffPaths(discCircle, clippedGraphic);
-  // Zero bevel on recessed flush inlay face -> 0 boundary/non-manifold edges & razor-sharp text!
   slabs.push({
     part: 'accent',
     regions: pathsToRegions(discTopAroundGraphic),
-    zStart: Math.max(H * 0.74, topSolidEnd) - 0.02,
-    depth: H - Math.max(H * 0.74, topSolidEnd) + 0.02,
+    zStart: Math.max(H * 0.73, topSolidEnd) - 0.02,
+    depth: H - Math.max(H * 0.73, topSolidEnd) + 0.02,
     bevelMm: 0,
   });
 
   if (clippedGraphic.length > 0) {
-    const graphicZ0 = Math.max(H * 0.74, topSolidEnd);
+    const graphicZ0 = Math.max(H * 0.73, topSolidEnd);
     slabs.push({
       part: 'frontText',
       regions: pathsToRegions(clippedGraphic),
@@ -1084,6 +1213,7 @@ export function buildArticulatedMechanical(
   const H = Math.max(3.8, design.baseThickness);
   const topD = Math.max(1.0, design.embossDepth);
   const letterFontSize = Math.max(17, design.textSize * 1.45);
+  const hingeGap = Math.max(0.3, Math.min(0.7, design.articulatedGapMm));
   const JOINT_GAP = 3.0;
 
   interface LetterPiece {
@@ -1166,8 +1296,8 @@ export function buildArticulatedMechanical(
     const jy = (anchorL.y + anchorR.y) / 2;
 
     const pinR = 1.35;
-    const loopInnerR = 1.82;
-    const loopOuterR = 3.15;
+    const loopInnerR = pinR + hingeGap;
+    const loopOuterR = loopInnerR + 1.35;
 
     const earArm = makeCapsule(
       { x: anchorL.x - 1.6, y: anchorL.y },
@@ -1187,7 +1317,7 @@ export function buildArticulatedMechanical(
       10,
     );
     const loopBore = makeCircle(jx, jy, loopInnerR, 24);
-    const leftKeepout = inflatePathsRound(leftP.paths, 0.45, 0.025);
+    const leftKeepout = inflatePathsRound(leftP.paths, hingeGap, 0.025);
     const rawLoop = diffPaths(
       unionPaths(toPaths([loopRing, loopNeck])),
       unionPaths(toPaths([loopBore]), leftKeepout),
@@ -1277,12 +1407,14 @@ export function extrudeMechanicalPlan(plan: MechanicalAssemblyPlan): MechanicalK
   const baseGeos: Array<THREE.BufferGeometry | null> = [];
   const frontGeos: Array<THREE.BufferGeometry | null> = [];
   const accentGeos: Array<THREE.BufferGeometry | null> = [];
+  const backGeos: Array<THREE.BufferGeometry | null> = [];
 
   for (const slab of plan.slabs) {
     const geo = extrudeSlabRegions(slab.regions, slab.zStart, slab.depth, slab.bevelMm ?? 0);
     if (!geo) continue;
     if (slab.part === 'base') baseGeos.push(geo);
     else if (slab.part === 'frontText') frontGeos.push(geo);
+    else if (slab.part === 'backText') backGeos.push(geo);
     else accentGeos.push(geo);
   }
 
@@ -1299,5 +1431,6 @@ export function extrudeMechanicalPlan(plan: MechanicalAssemblyPlan): MechanicalK
     base: safeMergeGeos(baseGeos),
     frontText: safeMergeGeos(frontGeos),
     accent: safeMergeGeos(accentGeos),
+    backText: safeMergeGeos(backGeos),
   };
 }

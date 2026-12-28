@@ -74,7 +74,7 @@ export function geometryToBinaryStl(geo: THREE.BufferGeometry): Uint8Array {
   return new Uint8Array(buffer);
 }
 
-export type StlPartKind = 'combined' | 'base' | 'front' | 'back';
+export type StlPartKind = 'combined' | 'base' | 'front' | 'back' | 'accent';
 
 export function downloadBatchStl(
   batch: ExtrudedBatchMeshes,
@@ -90,6 +90,8 @@ export function downloadBatchStl(
     target = batch.frontText;
   } else if (part === 'back') {
     target = batch.backText;
+  } else if (part === 'accent') {
+    target = batch.accent;
   } else {
     const parts = [batch.base, batch.frontText, batch.backText, batch.accent].filter(
       (g): g is THREE.BufferGeometry => !!g && g.attributes.position.count > 0,

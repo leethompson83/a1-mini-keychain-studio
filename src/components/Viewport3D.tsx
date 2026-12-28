@@ -181,7 +181,8 @@ function CameraRig({
     } else if (preset.id === 'back') {
       animRef.current = {
         active: true,
-        targetPos: new THREE.Vector3(0, -dist * 0.86, dist * 0.36),
+        // Negative Z keeps CAD +Y pointing up on screen so back-side text reads upright left-to-right
+        targetPos: new THREE.Vector3(0, -dist * 0.86, -dist * 0.36),
         targetLook: new THREE.Vector3(0, 0, 0),
       };
     } else if (preset.id === 'top2d') {
