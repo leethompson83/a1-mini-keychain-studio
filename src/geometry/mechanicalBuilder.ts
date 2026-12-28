@@ -74,6 +74,10 @@ export interface MechanicalAssemblyPlan {
   bounds: Bounds2D;
   /** Flat print-on-bed footprint bounds (used when clicker exports flat vs assembled preview) */
   printBounds: Bounds2D;
+  /** Optional Plate 1 (Base Housing) bounds when exported as a 2-plate Bambu Studio project */
+  plate1Bounds?: Bounds2D;
+  /** Optional Plate 2 (Face-Down Keycaps) bounds when exported as a 2-plate Bambu Studio project */
+  plate2Bounds?: Bounds2D;
   baseAreaMm2: number;
   frontAreaMm2: number;
   accentAreaMm2: number;
@@ -833,6 +837,20 @@ export function buildClickerMechanical(
     }
 
     const assembledBounds = getPathsBounds(centeredOuterEyelet);
+    const keycapMinX = keyCentersX[0] - 9.0;
+    const keycapMaxX = keyCentersX[numKeys - 1] + 9.0;
+    const keycapMinY = shiftY + capYOffset - 9.0;
+    const keycapMaxY = shiftY + capYOffset + 9.0;
+    const keycapBounds: Bounds2D = {
+      minX: keycapMinX,
+      maxX: keycapMaxX,
+      minY: keycapMinY,
+      maxY: keycapMaxY,
+      width: keycapMaxX - keycapMinX,
+      height: keycapMaxY - keycapMinY,
+      cx: (keycapMinX + keycapMaxX) / 2,
+      cy: (keycapMinY + keycapMaxY) / 2,
+    };
     const fullPrintBounds: Bounds2D = {
       minX,
       maxX,
@@ -850,6 +868,8 @@ export function buildClickerMechanical(
       housingChamfers,
       bounds: printFlat ? fullPrintBounds : assembledBounds,
       printBounds: fullPrintBounds,
+      plate1Bounds: assembledBounds,
+      plate2Bounds: keycapBounds,
       baseAreaMm2: caseW * caseH * 0.72,
       frontAreaMm2: numKeys * 35,
       accentAreaMm2: numKeys * 220,
@@ -992,6 +1012,8 @@ export function buildClickerMechanical(
     housingChamfers,
     bounds: printFlat ? printBounds : assembledBounds,
     printBounds,
+    plate1Bounds: assembledBounds,
+    plate2Bounds: capBounds,
     baseAreaMm2: 520,
     frontAreaMm2: 260,
     accentAreaMm2: 320,

@@ -152,6 +152,40 @@ function checkCase(
     if (!xml.includes('<basematerials') || !xml.includes('<item ')) {
       errs.push('invalid 3MF XML structure');
     }
+    if (state.templateId === 'clicker') {
+      const cfgBytes = files['Metadata/model_settings.config'];
+      const relsBytes = files['3D/_rels/3dmodel.model.rels'];
+      if (!cfgBytes || !relsBytes) {
+        errs.push('missing Bambu 2-plate Metadata/model_settings.config or 3D/_rels');
+      } else {
+        const cfg = strFromU8(cfgBytes);
+        if (!cfg.includes('plater_id" value="1"') || !cfg.includes('plater_id" value="2"')) {
+          errs.push('2-plate 3MF missing Plate 1 or Plate 2');
+        }
+        if (!cfg.includes('Base Housing') || !cfg.includes('Keycaps (Face-Down)')) {
+          errs.push('2-plate 3MF missing plate names');
+        }
+        if (!xml.includes('BambuStudio:3mfVersion') || !xml.includes('306 ')) {
+          errs.push('2-plate 3MF missing BambuStudio header or Plate 2 X=306 origin');
+        }
+        const objFiles = Object.keys(files).filter((f) => f.startsWith('3D/Objects/object_') && f.endsWith('.model'));
+        if (objFiles.length < batch.items.length * 2) {
+          errs.push(`expected >=${batch.items.length * 2} sub-object files, got ${objFiles.length}`);
+        }
+      }
+
+      // Also validate standalone Plate 1 (Base) and Plate 2 (Keycaps) .3MF exports
+      const p1Files = unzipSync(buildBatch3mfBytes(batch, state, 'plate1_base'));
+      const p1Xml = strFromU8(p1Files['3D/3dmodel.model']);
+      if (!p1Xml.includes('Base Housing') || p1Xml.includes('Keycaps_')) {
+        errs.push('plate1_base 3MF malformed');
+      }
+      const p2Files = unzipSync(buildBatch3mfBytes(batch, state, 'plate2_keycaps'));
+      const p2Xml = strFromU8(p2Files['3D/3dmodel.model']);
+      if (!p2Xml.includes('Keycap Body') || p2Xml.includes('Housing_')) {
+        errs.push('plate2_keycaps 3MF malformed');
+      }
+    }
   }
 
   disposeExtrudedBatch(batch);
@@ -269,6 +303,18 @@ checkCase(
     backTextContent: 'SCAN',
   },
   { hasBase: true, hasFront: true, hasBack: true, expectBackOnBed: true, validate3mf: true },
+);
+
+checkCase(
+  'Clicker 4x Batch (2-Plate + BackText)',
+  {
+    ...DEFAULT_DESIGN_STATE,
+    templateId: 'clicker',
+    namesText: 'JACK\nEMMA\nNOAH\nLILY',
+    backTextEnabled: true,
+    backTextContent: '@SHOP',
+  },
+  { hasBase: true, hasFront: true, hasAccent: true, hasBack: true, expectBackOnBed: true, expectFrontOnBed: true, validate3mf: true },
 );
 
 console.log(`\n========================================`);

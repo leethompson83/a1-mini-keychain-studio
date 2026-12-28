@@ -4,7 +4,7 @@ import { Sidebar } from './components/Sidebar';
 import { StatusBar } from './components/StatusBar';
 import { Viewport3D } from './components/Viewport3D';
 import { loadStudioFont, preloadAllStudioFonts } from './data/fonts';
-import { downloadBatch3mf } from './export/export3mf';
+import { downloadBatch3mf, type Clicker3mfPlateMode } from './export/export3mf';
 import { downloadBatchStl, downloadBatchSvg, type StlPartKind } from './export/exportStlSvg';
 import {
   disposeExtrudedBatch,
@@ -152,22 +152,31 @@ export function App() {
     };
   }, []);
 
-  const handleExport3mf = useCallback(() => {
-    if (!frontFont || !backFont || !spinnerNameFont) return;
-    // Always rebuild with forExport = true (lays MX Clicker keycaps flat on Z=0 for clean printing!)
-    const exportLayout = buildBatchModels(design, frontFont, backFont, spinnerNameFont, true);
-    const exportBatch = extrudeBatchItems(exportLayout.items, design, { forExport: true });
-    try {
-      const bytes = downloadBatch3mf(exportBatch, design);
-      notify(
-        `Exported .3MF (${(bytes / 1024).toFixed(1)} KB, ${exportLayout.items.length}× parts${
-          design.templateId === 'clicker' ? ' · flat print layout' : ''
-        })`,
-      );
-    } finally {
-      disposeExtrudedBatch(exportBatch);
-    }
-  }, [frontFont, backFont, spinnerNameFont, design, notify]);
+  const handleExport3mf = useCallback(
+    (plateMode: Clicker3mfPlateMode = 'two_plate') => {
+      if (!frontFont || !backFont || !spinnerNameFont) return;
+      // Always rebuild with forExport = true (lays MX Clicker keycaps flat on Z=0 for clean printing!)
+      const exportLayout = buildBatchModels(design, frontFont, backFont, spinnerNameFont, true);
+      const exportBatch = extrudeBatchItems(exportLayout.items, design, { forExport: true });
+      try {
+        const bytes = downloadBatch3mf(exportBatch, design, plateMode);
+        const modeLabel =
+          design.templateId !== 'clicker'
+            ? ''
+            : plateMode === 'plate1_base'
+              ? ' · Plate 1 (Base Housing)'
+              : plateMode === 'plate2_keycaps'
+                ? ' · Plate 2 (Face-Down Keycaps)'
+                : ' · 2-Plate Bambu Studio';
+        notify(
+          `Exported .3MF (${(bytes / 1024).toFixed(1)} KB, ${exportLayout.items.length}×${modeLabel})`,
+        );
+      } finally {
+        disposeExtrudedBatch(exportBatch);
+      }
+    },
+    [frontFont, backFont, spinnerNameFont, design, notify],
+  );
 
   const handleExportStl = useCallback(
     (part: StlPartKind) => {

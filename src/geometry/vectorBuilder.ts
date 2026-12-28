@@ -1854,14 +1854,28 @@ export function buildBatchModels(
   const bedLimitMm = 180;
   const bedUsableMm = 176;
 
-  // Estimate max capacity based on true flat-on-bed printable footprint on the 180x180mm plate
-  const avgW =
-    models.reduce((acc, m) => acc + (m.mechanicalPlan ? m.mechanicalPlan.printBounds.width : m.bounds.width), 0) /
-    Math.max(1, models.length);
-  const avgH =
-    models.reduce((acc, m) => acc + (m.mechanicalPlan ? m.mechanicalPlan.printBounds.height : m.bounds.height), 0) /
-    Math.max(1, models.length);
-  const maxFitOnPlate = computeMaxPlateCapacity(avgW, avgH, spacing, bedUsableMm);
+  // Estimate max capacity on the 180x180mm A1 Mini plate.
+  // For 2-plate assemblies (MX Clicker: Plate 1 Housing, Plate 2 Keycaps), each plate packs independently!
+  const hasTwoPlates = models.length > 0 && models.every((m) => !!m.mechanicalPlan?.plate1Bounds && !!m.mechanicalPlan?.plate2Bounds);
+  let maxFitOnPlate: number;
+  if (hasTwoPlates) {
+    const p1W = models.reduce((acc, m) => acc + m.mechanicalPlan!.plate1Bounds!.width, 0) / models.length;
+    const p1H = models.reduce((acc, m) => acc + m.mechanicalPlan!.plate1Bounds!.height, 0) / models.length;
+    const p2W = models.reduce((acc, m) => acc + m.mechanicalPlan!.plate2Bounds!.width, 0) / models.length;
+    const p2H = models.reduce((acc, m) => acc + m.mechanicalPlan!.plate2Bounds!.height, 0) / models.length;
+    maxFitOnPlate = Math.min(
+      computeMaxPlateCapacity(p1W, p1H, spacing, bedUsableMm),
+      computeMaxPlateCapacity(p2W, p2H, spacing, bedUsableMm),
+    );
+  } else {
+    const avgW =
+      models.reduce((acc, m) => acc + (m.mechanicalPlan ? m.mechanicalPlan.printBounds.width : m.bounds.width), 0) /
+      Math.max(1, models.length);
+    const avgH =
+      models.reduce((acc, m) => acc + (m.mechanicalPlan ? m.mechanicalPlan.printBounds.height : m.bounds.height), 0) /
+      Math.max(1, models.length);
+    maxFitOnPlate = computeMaxPlateCapacity(avgW, avgH, spacing, bedUsableMm);
+  }
 
   let chosen: PackCandidate;
 

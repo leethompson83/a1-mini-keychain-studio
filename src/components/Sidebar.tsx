@@ -15,6 +15,7 @@ import { STUDIO_FONTS, type FontId } from '../data/fonts';
 import { STUDIO_ICONS } from '../data/icons';
 import { TEMPLATE_MAP } from '../data/templates';
 import type { BatchLayoutResult } from '../geometry/vectorBuilder';
+import type { Clicker3mfPlateMode } from '../export/export3mf';
 import type { StlPartKind } from '../export/exportStlSvg';
 import {
   FILAMENT_SWATCHES,
@@ -31,7 +32,7 @@ import type { ExtrudedBatchMeshes } from '../geometry/extruder';
 interface SidebarProps {
   layout: BatchLayoutResult | null;
   batchMeshes: ExtrudedBatchMeshes | null;
-  onExport3mf: () => void;
+  onExport3mf: (plateMode?: Clicker3mfPlateMode) => void;
   onExportStl: (part: StlPartKind) => void;
   onExportSvg: () => void;
   onNotify: (msg: string) => void;
@@ -167,13 +168,50 @@ export function Sidebar({
         <button
           id="btn-download-3mf"
           type="button"
-          onClick={onExport3mf}
+          onClick={() => onExport3mf('two_plate')}
           disabled={!batchMeshes}
           className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#00AE42] px-3 py-2.5 text-xs font-bold text-white shadow-sm transition-all hover:bg-[#009438] active:scale-[0.99] disabled:opacity-50"
+          title={
+            state.templateId === 'clicker'
+              ? 'Opens in Bambu Studio with Plate 1 (Base Housing) + Plate 2 (Face-Down Keycaps) to minimize AMS filament swaps'
+              : 'Download multi-part color .3MF for Bambu Studio'
+          }
         >
           <Download className="h-4 w-4" />
-          <span>Download .3MF (Batch Multi-Part)</span>
+          <span>
+            {state.templateId === 'clicker'
+              ? 'Download .3MF (2-Plate Bambu)'
+              : 'Download .3MF (Batch Multi-Part)'}
+          </span>
         </button>
+
+        {/* Dedicated Plate 1 / Plate 2 .3MF buttons for MX Clicker */}
+        {state.templateId === 'clicker' && (
+          <div className="mt-1.5 grid grid-cols-2 gap-1.5">
+            <button
+              id="btn-download-3mf-plate1"
+              type="button"
+              onClick={() => onExport3mf('plate1_base')}
+              disabled={!batchMeshes?.base}
+              className="flex items-center justify-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50/70 px-2 py-1.5 text-[11px] font-semibold text-emerald-800 transition-colors hover:border-[#00AE42] hover:bg-emerald-50 disabled:opacity-50"
+              title="Download Plate 1 only: Base Housings (+ optional flush Back Text) centered for 180×180 mm A1 Mini"
+            >
+              <Download className="h-3 w-3" />
+              <span>Plate 1: Base .3MF</span>
+            </button>
+            <button
+              id="btn-download-3mf-plate2"
+              type="button"
+              onClick={() => onExport3mf('plate2_keycaps')}
+              disabled={!batchMeshes?.accent}
+              className="flex items-center justify-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50/70 px-2 py-1.5 text-[11px] font-semibold text-emerald-800 transition-colors hover:border-[#00AE42] hover:bg-emerald-50 disabled:opacity-50"
+              title="Download Plate 2 only: Face-Down Keycaps + Flush Legends centered for 180×180 mm A1 Mini"
+            >
+              <Download className="h-3 w-3" />
+              <span>Plate 2: Keycaps .3MF</span>
+            </button>
+          </div>
+        )}
 
         {/* Secondary Pinned Actions */}
         <div className="mt-2 grid grid-cols-4 gap-1.5">
@@ -373,10 +411,12 @@ export function Sidebar({
                     />
                   </div>
                 </div>
-                <div className="text-[10px] leading-snug text-emerald-800">
-                  Flat Print View &amp; .3MF/.STL exports place keycaps <strong>face-down</strong>{' '}
-                  on the PEI plate (zero supports, zero floating MX stems, textured top finish, and
-                  minimal AMS filament swaps!).
+                <div className="rounded-lg border border-emerald-200/80 bg-white/80 px-2.5 py-1.5 text-[10px] leading-snug text-slate-600">
+                  <strong className="text-emerald-800">2-Plate AMS Export:</strong> Plate 1 prints{' '}
+                  <strong>Base Housing</strong> (Slot 1{state.backTextEnabled ? ' + Slot 4 Back' : ''});
+                  Plate 2 prints <strong>Face-Down Keycaps</strong> (Slot 2 + Slot 3 Legends) — zero
+                  supports, zero floating MX stems, and cuts ~35 swaps down to{' '}
+                  {state.backTextEnabled ? '6' : '3'}.
                 </div>
               </div>
             )}
