@@ -1,6 +1,7 @@
-import { CheckCircle2, AlertTriangle, Cpu } from 'lucide-react';
+import { CheckCircle2, AlertTriangle, Cpu, Repeat } from 'lucide-react';
 import { FONT_MAP } from '../data/fonts';
 import { TEMPLATE_MAP } from '../data/templates';
+import { estimateAmsSwaps } from '../geometry/amsEstimate';
 import type { ExtrudedBatchMeshes } from '../geometry/extruder';
 import type { BatchLayoutResult } from '../geometry/vectorBuilder';
 import { useStudioStore } from '../store/useStudioStore';
@@ -13,20 +14,36 @@ interface StatusBarProps {
 }
 
 export function StatusBar({ layout, batchMeshes, lastToast }: StatusBarProps) {
-  const templateId = useStudioStore((s) => s.templateId);
-  const fontId = useStudioStore((s) => s.fontId);
-  const workflowMode = useStudioStore((s) => s.workflowMode);
-
-  const tpl = TEMPLATE_MAP[templateId];
-  const font = FONT_MAP[fontId];
+  const state = useStudioStore();
+  const tpl = TEMPLATE_MAP[state.templateId];
+  const font = FONT_MAP[state.fontId];
 
   const count = layout?.items.length ?? 0;
   const totalGrams = batchMeshes
-    ? estimatePlaGrams(batchMeshes.estimatedVolumeMm3.total, count, workflowMode === 'ams_lite')
+    ? estimatePlaGrams(batchMeshes.estimatedVolumeMm3.total, count, state.workflowMode === 'ams_lite')
     : 0;
+  const ams = estimateAmsSwaps(batchMeshes, state);
   const minAutoScale = layout
     ? Math.min(...layout.items.map((i) => i.model.autoFitScale))
     : 1;
+
+  const amsBadgeClass =
+    ams.tier === 'eco'
+      ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+      : ams.tier === 'fast'
+        ? 'border-amber-200 bg-amber-50 text-amber-800'
+        : 'border-rose-200 bg-rose-50 text-rose-700';
+
+  const amsTooltip =
+    ams.swaps === 0
+      ? 'Single-color print — zero filament swaps!'
+      : `Est. ${ams.swaps} filament change${ams.swaps === 1 ? '' : 's'} at ${state.layerHeight}mm layers${
+          ams.plateCount === 2 ? ' across 2 plates' : ''
+        } (~${ams.purgeGrams.toFixed(1)} g purge + ~${ams.extraMinutes} min swap time).${
+          ams.swaps > 10 && count === 1
+            ? ' Tip: batch multiple keychains on the plate to share these swaps!'
+            : ''
+        }`;
 
   return (
     <footer className="flex h-8 shrink-0 items-center justify-between border-t border-slate-200 bg-white px-4 text-[11px] text-slate-600">
@@ -56,6 +73,19 @@ export function StatusBar({ layout, batchMeshes, lastToast }: StatusBarProps) {
       </div>
 
       <div className="flex shrink-0 items-center gap-3 font-mono-nums">
+        {batchMeshes && (
+          <span
+            id="status-ams-swaps"
+            title={amsTooltip}
+            className={`flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-bold ${amsBadgeClass}`}
+          >
+            <Repeat className="h-3 w-3" />
+            <span>
+              Est. AMS: {ams.swaps} {ams.swaps === 1 ? 'swap' : 'swaps'}
+              {ams.swaps > 0 ? ` (~${ams.purgeGrams.toFixed(1)}g)` : ''}
+            </span>
+          </span>
+        )}
         <span>
           Batch: <strong className="text-slate-800">{count}×</strong>
         </span>

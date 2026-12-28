@@ -1077,25 +1077,14 @@ export function buildSpinnerMechanical(
   const cy = -fb.cy;
   const cOuterFrame = translatePaths(outerFrame, cx, cy);
 
-  slabs.push({
-    part: 'base',
-    regions: pathsToRegions(cOuterFrame),
-    zStart: 0,
-    depth: H,
-    bevelMm: design.bevelEnabled ? 0.24 : 0,
-  });
+  const colorMode = design.spinnerColorMode ?? 'eco_1swap';
+  const bodyPart: 'base' | 'accent' = colorMode === 'full_contrast' ? 'accent' : 'base';
 
   const pinLen = 2.0;
   const pinZ0 = H * 0.34;
   const pinH = H * 0.32;
   const leftPin = makeCapsule({ x: cx - R_IN - 1.2, y: cy }, { x: cx - (R_IN - pinLen), y: cy }, 1.15, 10);
   const rightPin = makeCapsule({ x: cx + R_IN + 1.2, y: cy }, { x: cx + (R_IN - pinLen), y: cy }, 1.15, 10);
-  slabs.push({
-    part: 'base',
-    regions: pathsToRegions(toPaths([leftPin, rightPin])),
-    zStart: pinZ0,
-    depth: pinH,
-  });
 
   const primaryText = name.trim() || 'Noah';
   let graphicPaths = toPaths([]);
@@ -1121,20 +1110,55 @@ export function buildSpinnerMechanical(
   const safeGraphicZone = toPaths([makeCircle(cx, cy, R_DISC - 1.2, 60)]);
   const clippedGraphic = intersectPaths(placedGraphic, safeGraphicZone);
 
-  // Bottom slab of spinning coin (supports Flush Bed-Side Back Text!)
+  // Outer Frame + Pivot Pins
+  const flushD = 0.6; // Exactly 3 layers at 0.20mm for Fast 3-Swap mode
+  if (colorMode === 'fast_3swap') {
+    // Lower body of outer ring in Color 1 (0 swaps for bottom ~85% of print!)
+    slabs.push({
+      part: 'base',
+      regions: pathsToRegions(cOuterFrame),
+      zStart: 0,
+      depth: H - flushD,
+    });
+    // Top 0.6mm cap of outer ring in Color 2 (Front Text Color) -> flush two-tone rim!
+    slabs.push({
+      part: 'frontText',
+      regions: pathsToRegions(cOuterFrame),
+      zStart: H - flushD,
+      depth: flushD,
+      bevelMm: design.bevelEnabled ? 0.2 : 0,
+    });
+  } else {
+    slabs.push({
+      part: 'base',
+      regions: pathsToRegions(cOuterFrame),
+      zStart: 0,
+      depth: H,
+      bevelMm: design.bevelEnabled && colorMode === 'full_contrast' ? 0.24 : 0,
+    });
+  }
+
+  slabs.push({
+    part: 'base',
+    regions: pathsToRegions(toPaths([leftPin, rightPin])),
+    zStart: pinZ0,
+    depth: pinH,
+  });
+
+  // Bottom slab of spinning coin (supports Flush Bed-Side Back Text in all 3 color modes!)
   const botH = H * 0.27;
   const backPaths = buildMechanicalBackTextPaths(design, backText, backFont, discCircle, cx, cy);
   const backD = backPaths.length > 0 ? Math.min(Math.max(0.4, design.backTextDepth), botH - 0.35) : 0;
 
   if (backPaths.length > 0 && backD > 0) {
     slabs.push({
-      part: 'accent',
+      part: bodyPart,
       regions: pathsToRegions(diffPaths(discCircle, backPaths)),
       zStart: 0,
       depth: backD,
     });
     slabs.push({
-      part: 'accent',
+      part: bodyPart,
       regions: pathsToRegions(discCircle),
       zStart: backD - 0.02,
       depth: botH - backD + 0.02,
@@ -1147,13 +1171,14 @@ export function buildSpinnerMechanical(
     });
   } else {
     slabs.push({
-      part: 'accent',
+      part: bodyPart,
       regions: pathsToRegions(discCircle),
       zStart: 0,
       depth: botH,
     });
   }
 
+  // Mid coin with opposing pivot pin sockets
   const socketClearance = Math.max(0.35, CLEARANCE * 0.85);
   const leftSocket = makeCapsule(
     { x: cx - (R_DISC + 1.0), y: cy },
@@ -1169,39 +1194,71 @@ export function buildSpinnerMechanical(
   );
   const midDisc = diffPaths(discCircle, toPaths([leftSocket, rightSocket]));
   slabs.push({
-    part: 'accent',
+    part: bodyPart,
     regions: pathsToRegions(midDisc),
     zStart: botH - 0.02,
     depth: H * 0.73 - botH + 0.04,
   });
 
-  const inlayDepth = Math.min(0.8, H * 0.22);
-  const topSolidEnd = H - inlayDepth;
-  if (topSolidEnd > H * 0.73 + 0.05) {
+  if (colorMode === 'eco_1swap') {
+    // Solid coin top up to exact Z = H (0 swaps from Z = 0..H!)
     slabs.push({
-      part: 'accent',
+      part: 'base',
       regions: pathsToRegions(discCircle),
       zStart: H * 0.73 - 0.02,
-      depth: topSolidEnd - H * 0.73 + 0.04,
+      depth: H - H * 0.73 + 0.02,
     });
-  }
-  const discTopAroundGraphic = diffPaths(discCircle, clippedGraphic);
-  slabs.push({
-    part: 'accent',
-    regions: pathsToRegions(discTopAroundGraphic),
-    zStart: Math.max(H * 0.73, topSolidEnd) - 0.02,
-    depth: H - Math.max(H * 0.73, topSolidEnd) + 0.02,
-    bevelMm: 0,
-  });
 
-  if (clippedGraphic.length > 0) {
-    const graphicZ0 = Math.max(H * 0.73, topSolidEnd);
+    // Raised Color-2 layer starts cleanly at Z = H -> STRICTLY 1 SINGLE FILAMENT SWAP!
+    const topAccentH = Math.max(0.6, Math.min(1.2, design.embossDepth));
+    const trimRing = inflatePathsRound(cOuterFrame, -0.48, 0.025);
+    const raisedOuter = trimRing.length > 0 ? trimRing : cOuterFrame;
     slabs.push({
       part: 'frontText',
-      regions: pathsToRegions(clippedGraphic),
-      zStart: graphicZ0,
-      depth: H - graphicZ0 + (forExport ? 0 : 0.04),
+      regions: pathsToRegions(raisedOuter),
+      zStart: H,
+      depth: topAccentH,
+      bevelMm: design.bevelEnabled ? 0.16 : 0,
     });
+    if (clippedGraphic.length > 0) {
+      slabs.push({
+        part: 'frontText',
+        regions: pathsToRegions(clippedGraphic),
+        zStart: H,
+        depth: topAccentH,
+        bevelMm: design.bevelEnabled ? 0.12 : 0,
+      });
+    }
+  } else {
+    // Fast 3-Swap (0.6mm flush) or Full Contrast (0.8mm flush)
+    const inlayDepth = colorMode === 'fast_3swap' ? flushD : Math.min(0.8, H * 0.22);
+    const topSolidEnd = H - inlayDepth;
+    if (topSolidEnd > H * 0.73 + 0.05) {
+      slabs.push({
+        part: bodyPart,
+        regions: pathsToRegions(discCircle),
+        zStart: H * 0.73 - 0.02,
+        depth: topSolidEnd - H * 0.73 + 0.04,
+      });
+    }
+    const graphicZ0 = Math.max(H * 0.73, topSolidEnd);
+    const discTopAroundGraphic = diffPaths(discCircle, clippedGraphic);
+    slabs.push({
+      part: bodyPart,
+      regions: pathsToRegions(discTopAroundGraphic),
+      zStart: graphicZ0 - 0.02,
+      depth: H - graphicZ0 + 0.02,
+      bevelMm: 0,
+    });
+
+    if (clippedGraphic.length > 0) {
+      slabs.push({
+        part: 'frontText',
+        regions: pathsToRegions(clippedGraphic),
+        zStart: graphicZ0,
+        depth: H - graphicZ0 + (forExport ? 0 : 0.04),
+      });
+    }
   }
 
   const finalBounds = getPathsBounds(cOuterFrame);
@@ -1211,9 +1268,9 @@ export function buildSpinnerMechanical(
     housingChamfers: [],
     bounds: finalBounds,
     printBounds: finalBounds,
-    baseAreaMm2: Math.PI * (R_OUT * R_OUT - R_IN * R_IN) + 60,
+    baseAreaMm2: Math.PI * (R_OUT * R_OUT - R_IN * R_IN) + (colorMode === 'full_contrast' ? 60 : Math.PI * R_DISC * R_DISC),
     frontAreaMm2: 240,
-    accentAreaMm2: Math.PI * R_DISC * R_DISC,
+    accentAreaMm2: colorMode === 'full_contrast' ? Math.PI * R_DISC * R_DISC : 0,
     autoFitScale,
   };
 }

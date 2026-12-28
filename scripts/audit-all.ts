@@ -4,6 +4,7 @@ import opentype from 'opentype.js';
 import type * as THREE from 'three';
 import { BASE_SHAPES, TEMPLATES } from '../src/data/templates';
 import { buildBatch3mfBytes } from '../src/export/export3mf';
+import { estimateAmsSwaps } from '../src/geometry/amsEstimate';
 import { disposeExtrudedBatch, extrudeBatchItems } from '../src/geometry/extruder';
 import { buildBatchModels } from '../src/geometry/vectorBuilder';
 import { DEFAULT_DESIGN_STATE, type StudioDesignState, type TextStyle } from '../src/store/useStudioStore';
@@ -212,7 +213,7 @@ for (const tpl of TEMPLATES) {
     {
       hasBase: true,
       hasFront: true,
-      hasAccent: tpl.id === 'clicker' || tpl.id === 'spinner',
+      hasAccent: tpl.id === 'clicker',
       expectFrontOnBed: tpl.id === 'clicker',
       validate3mf: true,
     },
@@ -316,6 +317,36 @@ checkCase(
   },
   { hasBase: true, hasFront: true, hasAccent: true, hasBack: true, expectBackOnBed: true, expectFrontOnBed: true, validate3mf: true },
 );
+
+console.log('\n=== 6. Auditing All 3 Spinner AMS Modes & Live Swap Estimator ===');
+for (const [mode, expectSwaps, expectAccent] of [
+  ['eco_1swap', 1, false],
+  ['fast_3swap', 3, false],
+  ['full_contrast', 22, true],
+] as const) {
+  const st: StudioDesignState = {
+    ...DEFAULT_DESIGN_STATE,
+    templateId: 'spinner',
+    spinnerColorMode: mode,
+    namesText: 'Jack',
+    backTextEnabled: false,
+  };
+  checkCase(`Spinner Mode: ${mode}`, st, { hasBase: true, hasFront: true, hasAccent: expectAccent, validate3mf: true });
+  // Verify live AMS swap estimator accuracy
+  const l = buildBatchModels(st, frontFont, backFont, scriptFont, true);
+  const b = extrudeBatchItems(l.items, st, { forExport: true });
+  const ams = estimateAmsSwaps(b, st);
+  disposeExtrudedBatch(b);
+  totalChecks++;
+  const ok = mode === 'full_contrast' ? ams.swaps >= expectSwaps : ams.swaps === expectSwaps;
+  if (!ok) {
+    const msg = `FAIL AMS Estimate (${mode}): expected ${expectSwaps} swaps, got ${ams.swaps}`;
+    failures.push(msg);
+    console.log(msg);
+  } else {
+    console.log(`PASS AMS Estimate: ${mode.padEnd(28)} -> ${ams.swaps} swaps (~${ams.purgeGrams.toFixed(1)}g purge, +${ams.extraMinutes}m)`);
+  }
+}
 
 console.log(`\n========================================`);
 console.log(`Audit Summary: ${totalChecks - failures.length}/${totalChecks} PASSED`);

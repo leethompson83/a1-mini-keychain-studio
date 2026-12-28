@@ -102,6 +102,7 @@ export function App() {
     design.mxSocketSizeMm,
     design.mxStemSlotMm,
     design.spinnerStyle,
+    design.spinnerColorMode,
     design.spinnerNameFontId,
     design.spinnerGapMm,
     design.articulatedGapMm,

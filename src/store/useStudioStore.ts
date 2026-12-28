@@ -12,6 +12,7 @@ export type IconPlacement = 'inline' | 'charm';
 export type CameraPresetId = 'front3d' | 'back' | 'top2d' | 'reset';
 export type ClickerMode = 'row' | 'picture';
 export type SpinnerStyle = 'initial_name' | 'name';
+export type SpinnerColorMode = 'eco_1swap' | 'fast_3swap' | 'full_contrast';
 export type QrBadgeShape = 'circle' | 'square';
 
 export interface CustomSvgAsset {
@@ -89,6 +90,7 @@ export interface StudioDesignState {
   mxSocketSizeMm: number;
   mxStemSlotMm: number;
   spinnerStyle: SpinnerStyle;
+  spinnerColorMode: SpinnerColorMode;
   spinnerNameFontId: FontId;
   spinnerDiscColor: string;
   spinnerGapMm: number;
@@ -182,6 +184,7 @@ export const DEFAULT_DESIGN_STATE: StudioDesignState = {
   mxSocketSizeMm: 14.0,
   mxStemSlotMm: 1.3,
   spinnerStyle: 'initial_name',
+  spinnerColorMode: 'eco_1swap',
   spinnerNameFontId: 'pacifico',
   spinnerDiscColor: '#E5E7EB',
   spinnerGapMm: 0.55,
@@ -266,6 +269,7 @@ function extractDesignState(s: StudioStore): StudioDesignState {
     mxSocketSizeMm: s.mxSocketSizeMm,
     mxStemSlotMm: s.mxStemSlotMm,
     spinnerStyle: s.spinnerStyle,
+    spinnerColorMode: s.spinnerColorMode,
     spinnerNameFontId: s.spinnerNameFontId,
     spinnerDiscColor: s.spinnerDiscColor,
     spinnerGapMm: s.spinnerGapMm,

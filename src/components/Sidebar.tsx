@@ -7,6 +7,7 @@ import {
   Layers,
   Lock,
   Maximize2,
+  Repeat,
   RotateCcw,
   Save,
   Sparkles,
@@ -14,6 +15,7 @@ import {
 import { STUDIO_FONTS, type FontId } from '../data/fonts';
 import { STUDIO_ICONS } from '../data/icons';
 import { TEMPLATE_MAP } from '../data/templates';
+import { estimateAmsSwaps } from '../geometry/amsEstimate';
 import type { BatchLayoutResult } from '../geometry/vectorBuilder';
 import type { Clicker3mfPlateMode } from '../export/export3mf';
 import type { StlPartKind } from '../export/exportStlSvg';
@@ -22,6 +24,7 @@ import {
   parseBatchNames,
   useStudioStore,
   type KeyringSide,
+  type SpinnerColorMode,
   type TextStyle,
 } from '../store/useStudioStore';
 import { BaseShapePanel, IconsAndSvgPanel } from './BaseAndIconsPanel';
@@ -99,6 +102,7 @@ export function Sidebar({
   const names = parseBatchNames(state.namesText);
   const maxFitOnPlate = layout?.maxFitOnPlate ?? 12;
   const qrInfo = layout?.items[0]?.model.qrInfo;
+  const ams = estimateAmsSwaps(batchMeshes, state);
 
   const jsonInputRef = useRef<HTMLInputElement | null>(null);
   const [activeColorTarget, setActiveColorTarget] = useState<'baseColor' | 'frontTextColor' | 'backTextColor'>(
@@ -265,6 +269,33 @@ export function Sidebar({
             className="hidden"
           />
         </div>
+
+        {/* Live AMS Filament Swap Estimate Pill */}
+        {batchMeshes && (
+          <div
+            id="sidebar-ams-badge"
+            className={`mt-2 flex items-center justify-between rounded-lg border px-2.5 py-1 text-[10px] font-semibold ${
+              ams.tier === 'eco'
+                ? 'border-emerald-200 bg-emerald-50/70 text-emerald-800'
+                : ams.tier === 'fast'
+                  ? 'border-amber-200 bg-amber-50/80 text-amber-800'
+                  : 'border-rose-200 bg-rose-50/80 text-rose-800'
+            }`}
+          >
+            <span className="flex items-center gap-1">
+              <Repeat className="h-3 w-3" />
+              <span>
+                Est. AMS: <strong>{ams.swaps}</strong> {ams.swaps === 1 ? 'swap' : 'swaps'}
+                {ams.plateCount === 2 ? ' (2 plates)' : ''}
+              </span>
+            </span>
+            <span className="font-mono-nums">
+              {ams.swaps === 0
+                ? '0g purge'
+                : `~${ams.purgeGrams.toFixed(1)}g · +${ams.extraMinutes}m`}
+            </span>
+          </div>
+        )}
       </div>
 
       {/* Scrollable Studio Inspector Sections 1..11 */}
@@ -473,16 +504,62 @@ export function Sidebar({
                   </div>
                 )}
 
+                {/* AMS Efficiency Color Mode */}
+                <div>
+                  <div className="mb-1 flex items-center justify-between text-[10px]">
+                    <span className="font-semibold text-slate-600">AMS Color Mode</span>
+                    <span className="font-mono-nums font-bold text-emerald-700">
+                      {state.spinnerColorMode === 'eco_1swap'
+                        ? '~1 swap · ~15m'
+                        : state.spinnerColorMode === 'fast_3swap'
+                          ? '~3 swaps · ~20m'
+                          : '~25 swaps (batch 9×)'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1 rounded-lg border border-slate-200 bg-white p-1">
+                    {(
+                      [
+                        { id: 'eco_1swap', label: 'Eco 1-Swap', sub: 'Raised' },
+                        { id: 'fast_3swap', label: 'Fast 3-Swap', sub: 'Flush' },
+                        { id: 'full_contrast', label: 'Full 2-Col', sub: '25 swaps' },
+                      ] as Array<{ id: SpinnerColorMode; label: string; sub: string }>
+                    ).map((mode) => (
+                      <button
+                        key={mode.id}
+                        id={`spinner-color-${mode.id}`}
+                        type="button"
+                        onClick={() => setField('spinnerColorMode', mode.id)}
+                        className={`rounded-md px-1 py-1.5 text-center transition-colors ${
+                          state.spinnerColorMode === mode.id
+                            ? 'bg-[#00AE42] text-white'
+                            : 'text-slate-600 hover:bg-slate-50'
+                        }`}
+                      >
+                        <div className="text-[10px] font-bold leading-tight">{mode.label}</div>
+                        <div
+                          className={`text-[9px] leading-tight ${
+                            state.spinnerColorMode === mode.id ? 'text-emerald-50' : 'text-slate-400'
+                          }`}
+                        >
+                          {mode.sub}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
                 <div className="flex items-center justify-between gap-3">
-                  <label className="flex items-center gap-2 text-[11px] font-semibold text-slate-700">
-                    <span>Inner Coin</span>
-                    <input
-                      type="color"
-                      value={state.spinnerDiscColor}
-                      onChange={(e) => setField('spinnerDiscColor', e.target.value)}
-                      className="h-6 w-7 cursor-pointer rounded border border-slate-300"
-                    />
-                  </label>
+                  {state.spinnerColorMode === 'full_contrast' && (
+                    <label className="flex items-center gap-2 text-[11px] font-semibold text-slate-700">
+                      <span>Inner Coin</span>
+                      <input
+                        type="color"
+                        value={state.spinnerDiscColor}
+                        onChange={(e) => setField('spinnerDiscColor', e.target.value)}
+                        className="h-6 w-7 cursor-pointer rounded border border-slate-300"
+                      />
+                    </label>
+                  )}
                   <div className="flex-1">
                     <div className="mb-1 flex justify-between text-[10px]">
                       <span className="font-medium text-slate-600">Spin Clearance</span>
@@ -501,6 +578,28 @@ export function Sidebar({
                       className="studio-slider"
                     />
                   </div>
+                </div>
+
+                <div className="rounded-lg border border-emerald-200/80 bg-white/80 px-2.5 py-1.5 text-[10px] leading-snug text-slate-600">
+                  {state.spinnerColorMode === 'eco_1swap' ? (
+                    <>
+                      <strong className="text-emerald-800">Eco 1-Swap:</strong> Ring &amp; coin print
+                      together in <strong>Base Color</strong>, then a single swap prints the raised
+                      rim trim + text in <strong>Front Color</strong> (works even without AMS!).
+                    </>
+                  ) : state.spinnerColorMode === 'fast_3swap' ? (
+                    <>
+                      <strong className="text-emerald-800">Fast 3-Swap:</strong> Smooth flush top
+                      face — only the top <strong>0.6 mm</strong> (3 layers) switches to{' '}
+                      <strong>Front Color</strong> for the rim cap + text.
+                    </>
+                  ) : (
+                    <>
+                      <strong className="text-amber-800">Full Contrast (~25 swaps):</strong> Full-height
+                      contrasting ring &amp; coin. Batch <strong>6–9×</strong> on the plate to share
+                      those swaps (~1 g purge per keychain).
+                    </>
+                  )}
                 </div>
               </div>
             )}
@@ -762,11 +861,17 @@ export function Sidebar({
           num={4}
           title="Text Style & Bevel"
           badge={
-            state.templateId === 'clicker' || state.templateId === 'spinner'
+            state.templateId === 'clicker'
               ? 'Flush Inlay'
-              : state.templateId === 'articulated'
-                ? 'Two-Tone Raised'
-                : state.textStyle
+              : state.templateId === 'spinner'
+                ? state.spinnerColorMode === 'eco_1swap'
+                  ? 'Eco 1-Swap'
+                  : state.spinnerColorMode === 'fast_3swap'
+                    ? 'Fast 3-Swap'
+                    : 'Full Contrast'
+                : state.templateId === 'articulated'
+                  ? 'Two-Tone Raised'
+                  : state.textStyle
           }
           defaultOpen={true}
         >
@@ -781,7 +886,11 @@ export function Sidebar({
                     {state.templateId === 'clicker'
                       ? 'Flush PEI Keycap Inlay'
                       : state.templateId === 'spinner'
-                        ? 'Flush Coin Inlay'
+                        ? state.spinnerColorMode === 'eco_1swap'
+                          ? 'Eco 1-Swap Raised Trim + Text'
+                          : state.spinnerColorMode === 'fast_3swap'
+                            ? 'Fast 3-Swap Flush Top Cap'
+                            : 'Full Contrast Flush Coin Inlay'
                         : 'Two-Tone Raised Cap'}
                   </span>
                 </span>
