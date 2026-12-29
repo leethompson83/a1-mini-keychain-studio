@@ -348,6 +348,71 @@ for (const [mode, expectSwaps, expectAccent] of [
   }
 }
 
+console.log('\n=== 7. Auditing New Features: Back QR Code, NFC Cavity Pocket, Can Opener & Freeform ===');
+checkCase(
+  'Back QR on Football Jersey',
+  {
+    ...DEFAULT_DESIGN_STATE,
+    templateId: 'football_jersey',
+    namesText: 'ALEX',
+    backTextEnabled: true,
+    backMode: 'qr',
+    backQrUrl: 'https://example.com',
+    backQrSizeMm: 18,
+  },
+  { hasBase: true, hasFront: true, hasBack: true, expectBackOnBed: true, validate3mf: true },
+);
+checkCase(
+  'Back QR on MX Clicker Housing',
+  {
+    ...DEFAULT_DESIGN_STATE,
+    templateId: 'clicker',
+    namesText: 'JACK',
+    backTextEnabled: true,
+    backMode: 'qr',
+    backQrUrl: 'https://example.com',
+    backQrSizeMm: 16,
+  },
+  { hasBase: true, hasFront: true, hasAccent: true, hasBack: true, expectBackOnBed: true, expectFrontOnBed: true, validate3mf: true },
+);
+checkCase(
+  'NFC Cavity Pocket on Business Card',
+  {
+    ...DEFAULT_DESIGN_STATE,
+    templateId: 'business_card',
+    namesText: 'STUDIO',
+    baseThickness: 3.4,
+    nfcPocketEnabled: true,
+    nfcDiameterMm: 25.4,
+    nfcDepthMm: 1.0,
+  },
+  { hasBase: true, hasFront: true, validate3mf: true },
+);
+checkCase(
+  'NFC Pocket + Back QR on Freeform',
+  {
+    ...DEFAULT_DESIGN_STATE,
+    templateId: 'freeform',
+    freeformBaseShape: 'rounded_rect',
+    freeformWidthMm: 62,
+    freeformHeightMm: 36,
+    baseThickness: 3.6,
+    nfcPocketEnabled: true,
+    nfcDiameterMm: 25.4,
+    nfcDepthMm: 1.0,
+    backTextEnabled: true,
+    backMode: 'qr',
+    backQrUrl: 'https://example.com',
+    backQrSizeMm: 20,
+    freeformItems: [
+      { id: 't1', kind: 'text', text: 'LEE', x: -12, y: 4, sizeMm: 12, rotateDeg: -8 },
+      { id: 'i1', kind: 'icon', iconId: 'heart', x: 16, y: 4, sizeMm: 12, rotateDeg: 10 },
+      { id: 'q1', kind: 'qr', qrUrl: 'https://example.com', x: 0, y: -9, sizeMm: 12, rotateDeg: 0 },
+    ],
+  },
+  { hasBase: true, hasFront: true, hasBack: true, expectBackOnBed: true, validate3mf: true },
+);
+
 console.log(`\n========================================`);
 console.log(`Audit Summary: ${totalChecks - failures.length}/${totalChecks} PASSED`);
 if (failures.length > 0) {

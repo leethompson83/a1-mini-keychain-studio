@@ -51,6 +51,13 @@ export interface QrDiagnosticInfo {
   invertedForContrast: boolean;
 }
 
+export interface NfcPocketInfo {
+  zBottom: number;
+  zTop: number;
+  diameterMm: number;
+  fitsBase: boolean;
+}
+
 export interface KeychainVectorModel {
   name: string;
   backText: string;
@@ -60,14 +67,18 @@ export interface KeychainVectorModel {
   baseMinusFrontRegions: PolygonRegion[];
   /** Base silhouette minus backText (used for bed-side layer when back text is enabled) */
   baseMinusBackRegions: PolygonRegion[];
+  /** Optional base silhouette minus internal NFC tag cavity pocket */
+  baseMinusNfcRegions?: PolygonRegion[];
   /** Front raised/inlay decorative + text + icon polygons */
   frontRegions: PolygonRegion[];
-  /** Optional recessed/flush back bed-side inlay text polygons */
+  /** Optional recessed/flush back bed-side inlay text or QR polygons */
   backRegions: PolygonRegion[];
   /** Present for true 3D mechanical templates (Clicker, Spinner, Articulated) */
   mechanicalPlan?: MechanicalAssemblyPlan;
   /** Live QR code scannability diagnostics when Logo / QR Code template is active */
   qrInfo?: QrDiagnosticInfo;
+  /** Embedded NFC cavity pocket geometry info when enabled */
+  nfcPocket?: NfcPocketInfo;
   /** Bounding box of the complete keychain in mm */
   bounds: Bounds2D;
   /** Approximate 2D surface areas in mm^2 for accurate PLA mass estimation */
@@ -1042,6 +1053,46 @@ function rotatePoint(p: Point2D, deg: number): Point2D {
   return { x: p.x * c - p.y * s, y: p.x * s + p.y * c };
 }
 
+/**
+ * Generates clean, 100% manifold horizontal-run QR module rectangles (zero pinch vertices)
+ * centered at (0, 0) for use on Back QR Code and Freeform Custom Canvas QR items.
+ */
+export function buildQrMatrixPaths(url: string, sizeMm: number): Paths {
+  const safeUrl = (url || 'https://example.com').trim() || 'https://example.com';
+  const qr = QRCode.create(safeUrl, { errorCorrectionLevel: 'M' });
+  const modules = qr.modules;
+  const count = modules.size;
+  const cell = Math.max(0.35, sizeMm / count);
+  const half = (count * cell) / 2;
+  const eps = Math.min(0.012, cell * 0.02);
+
+  const rects: Point2D[][] = [];
+  for (let row = 0; row < count; row++) {
+    let col = 0;
+    while (col < count) {
+      if (!modules.get(row, col)) {
+        col++;
+        continue;
+      }
+      const startCol = col;
+      while (col < count && modules.get(row, col)) col++;
+      const x0 = -half + startCol * cell + eps;
+      const x1 = -half + col * cell - eps;
+      const yTop = half - row * cell - eps;
+      const yBot = half - (row + 1) * cell + eps;
+      if (x1 > x0 + 0.05 && yTop > yBot + 0.05) {
+        rects.push([
+          { x: x0, y: yBot },
+          { x: x1, y: yBot },
+          { x: x1, y: yTop },
+          { x: x0, y: yTop },
+        ]);
+      }
+    }
+  }
+  return toPaths(rects);
+}
+
 function buildSmartQrCodeGeometry(
   url: string,
   targetSizeMm: number,
@@ -1555,6 +1606,76 @@ export function buildSingleKeychain(
     const placedName = translatePaths(nameFit.paths, 0, -12.5);
 
     frontPaths = unionPaths(trim, placedName);
+  } else if (design.templateId === 'can_opener') {
+    // Ergonomic soda/beverage can pull-tab opener keychain (66 x 26 mm)
+    const bodyW = 66;
+    const bodyH = 26;
+    basePaths = toPaths([makeRoundedRect(bodyW, bodyH, 10.5, 0, 0, 14)]);
+    // Tab-lift window + catch lip on the right end (fits standard aluminum beverage can tabs cleanly)
+    const tabSlot = makeRoundedRect(13.5, 11.5, 3.0, bodyW / 2 - 11.2, 0, 8);
+    baseCutouts = toPaths([tabSlot]);
+
+    const nameFit = fitTextPaths(frontFont, primaryText, Math.min(design.textSize, 11.5), 35, 14.5);
+    autoFitScale = nameFit.scaleRatio;
+    const placedName = translatePaths(nameFit.paths, -9.0, 0);
+    const frameAccent = diffPaths(
+      toPaths([makeRoundedRect(40, 19.5, 6.5, -9.0, 0, 10)]),
+      toPaths([makeRoundedRect(37.6, 17.1, 5.4, -9.0, 0, 10)]),
+    );
+    frontPaths = unionPaths(placedName, frameAccent);
+  } else if (design.templateId === 'freeform') {
+    const fw = Math.max(24, Math.min(120, design.freeformWidthMm || 58));
+    const fh = Math.max(20, Math.min(90, design.freeformHeightMm || 32));
+    const shape = design.freeformBaseShape ?? 'rounded_rect';
+
+    if (shape === 'circle') {
+      const r = Math.min(fw, fh) / 2;
+      basePaths = toPaths([makeCircle(0, 0, r, 72)]);
+    } else if (shape === 'pill') {
+      basePaths = toPaths([makeRoundedRect(fw, fh, Math.min(fw, fh) / 2 - 0.1, 0, 0, 16)]);
+    } else if (shape === 'heart') {
+      basePaths = toPaths([makeHeartPolygon(fw, fh, -fh * 0.06)]);
+    } else if (shape === 'hexagon') {
+      const rx = fw / 2;
+      const ry = fh / 2;
+      const hex: Point2D[] = [];
+      for (let i = 0; i < 6; i++) {
+        const a = (i * Math.PI) / 3;
+        hex.push({ x: Math.cos(a) * rx, y: Math.sin(a) * ry });
+      }
+      basePaths = toPaths([hex]);
+    } else {
+      basePaths = toPaths([makeRoundedRect(fw, fh, Math.min(6, fw * 0.16, fh * 0.22), 0, 0, 10)]);
+    }
+
+    let ffFront: Paths = [];
+    const items = design.freeformItems ?? [];
+    for (const item of items) {
+      let itemPaths: Paths = [];
+      const sz = Math.max(4, Math.min(48, item.sizeMm || 10));
+      if (item.kind === 'text') {
+        const label = (item.text ?? '').trim() || primaryText;
+        const raw = textToPaths(frontFont, label, sz);
+        if (raw.length > 0) {
+          const b = getPathsBounds(raw);
+          itemPaths = translatePaths(raw, -b.cx, -b.cy);
+        }
+      } else if (item.kind === 'icon') {
+        itemPaths = iconToPaths(item.iconId ?? 'star', sz);
+      } else if (item.kind === 'qr') {
+        itemPaths = buildQrMatrixPaths(item.qrUrl || design.qrUrl, sz);
+      } else if (item.kind === 'svg' && design.customSvg?.content) {
+        itemPaths = customSvgToPaths(design.customSvg.content, sz);
+      }
+      if (itemPaths.length > 0) {
+        if (item.rotateDeg && Math.abs(item.rotateDeg) > 0.05) {
+          itemPaths = rotatePaths(itemPaths, item.rotateDeg);
+        }
+        itemPaths = translatePaths(itemPaths, item.x || 0, item.y || 0);
+        ffFront = unionPaths(ffFront, itemPaths);
+      }
+    }
+    frontPaths = ffFront;
   }
 
   basePaths = unionPaths(basePaths, undefined, FILL_NONZERO);
@@ -1607,21 +1728,40 @@ export function buildSingleKeychain(
   }
 
   let backPaths: Paths = [];
-  if (design.backTextEnabled && backText.trim().length > 0) {
-    const rawBack = textToPaths(backFont, backText.trim(), design.backTextSize);
-    if (rawBack.length > 0) {
-      const sx = design.backMirrorX ? 1 : -1;
-      const sy = design.backMirrorY ? -1 : 1;
-      let transformed = scalePaths(rawBack, sx, sy);
-      const tb = getPathsBounds(transformed);
-      transformed = translatePaths(
-        transformed,
-        -tb.cx + design.backOffsetX,
-        -tb.cy + design.backOffsetY,
-      );
+  if (design.backTextEnabled) {
+    const safeBackZone = inflatePathsRound(basePaths, -0.8, 0.025);
+    const targetZone = safeBackZone.length > 0 ? safeBackZone : basePaths;
+    const zoneBounds = getPathsBounds(targetZone);
 
-      const safeBackZone = inflatePathsRound(basePaths, -0.6, 0.025);
-      backPaths = intersectPaths(transformed, safeBackZone.length > 0 ? safeBackZone : basePaths);
+    if (design.backMode === 'qr') {
+      const maxQr = Math.max(8, Math.min(zoneBounds.width, zoneBounds.height) - 1.6);
+      const qrSize = Math.min(Math.max(10, design.backQrSizeMm || 16), maxQr);
+      const rawQr = buildQrMatrixPaths(design.backQrUrl || design.qrUrl, qrSize);
+      if (rawQr.length > 0) {
+        const sx = design.backMirrorX ? 1 : -1;
+        const sy = design.backMirrorY ? -1 : 1;
+        let transformed = scalePaths(rawQr, sx, sy);
+        transformed = translatePaths(
+          transformed,
+          zoneBounds.cx + design.backOffsetX,
+          zoneBounds.cy + design.backOffsetY,
+        );
+        backPaths = intersectPaths(transformed, targetZone);
+      }
+    } else if (backText.trim().length > 0) {
+      const rawBack = textToPaths(backFont, backText.trim(), design.backTextSize);
+      if (rawBack.length > 0) {
+        const sx = design.backMirrorX ? 1 : -1;
+        const sy = design.backMirrorY ? -1 : 1;
+        let transformed = scalePaths(rawBack, sx, sy);
+        const tb = getPathsBounds(transformed);
+        transformed = translatePaths(
+          transformed,
+          -tb.cx + design.backOffsetX,
+          -tb.cy + design.backOffsetY,
+        );
+        backPaths = intersectPaths(transformed, targetZone);
+      }
     }
   }
 
@@ -1631,6 +1771,34 @@ export function buildSingleKeychain(
   backPaths = translatePaths(backPaths, -totalBounds.cx, -totalBounds.cy);
 
   const finalBounds = getPathsBounds(basePaths);
+
+  // Optional embedded NFC Tag Cavity Pocket (internal sealed cylinder with pause-to-insert Z height)
+  let baseMinusNfcRegions: PolygonRegion[] | undefined;
+  let nfcPocket: NfcPocketInfo | undefined;
+  if (design.nfcPocketEnabled) {
+    const H = Math.max(2.6, design.baseThickness);
+    const backD = backPaths.length > 0 ? Math.min(Math.max(0.2, design.backTextDepth), H - 0.8) : 0;
+    const minFloor = Math.max(0.6, design.nfcFloorMm || 0.8, backD + 0.4);
+    const pocketD = Math.max(0.6, Math.min(1.6, design.nfcDepthMm || 1.0));
+    const maxTop = H - (design.textStyle === 'raised' ? 0.6 : Math.min(design.embossDepth, 0.8) + 0.4);
+    const zBottom = minFloor;
+    const zTop = Math.min(zBottom + pocketD, maxTop);
+    const reqDiam = Math.max(12, Math.min(34, design.nfcDiameterMm || 25.4));
+
+    const safeNfcZone = inflatePathsRound(basePaths, -1.6, 0.025);
+    const nfcCircle = toPaths([makeCircle(0, 0, reqDiam / 2, 56)]);
+    const clippedPocket = safeNfcZone.length > 0 ? intersectPaths(nfcCircle, safeNfcZone) : [];
+    const pocketArea = getRegionsAreaMm2(pathsToRegions(clippedPocket));
+    const targetArea = Math.PI * (reqDiam / 2) * (reqDiam / 2);
+    const fitsBase = zTop - zBottom >= 0.4 && pocketArea >= targetArea * 0.72;
+
+    if (clippedPocket.length > 0 && zTop - zBottom >= 0.4) {
+      baseMinusNfcRegions = pathsToRegions(diffPaths(basePaths, clippedPocket));
+      nfcPocket = { zBottom, zTop, diameterMm: reqDiam, fitsBase };
+    } else {
+      nfcPocket = { zBottom, zTop: zBottom + pocketD, diameterMm: reqDiam, fitsBase: false };
+    }
+  }
 
   const baseMinusFrontPaths =
     design.textStyle === 'inlay' || design.textStyle === 'engraved'
@@ -1660,9 +1828,11 @@ export function buildSingleKeychain(
     baseRegions,
     baseMinusFrontRegions,
     baseMinusBackRegions,
+    baseMinusNfcRegions,
     frontRegions,
     backRegions,
     qrInfo,
+    nfcPocket,
     bounds: finalBounds,
     baseAreaMm2: getRegionsAreaMm2(baseRegions),
     frontAreaMm2: getRegionsAreaMm2(frontRegions),

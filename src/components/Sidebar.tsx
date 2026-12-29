@@ -11,10 +11,12 @@ import {
   RotateCcw,
   Save,
   Sparkles,
+  Upload,
+  Wifi,
 } from 'lucide-react';
-import { STUDIO_FONTS, type FontId } from '../data/fonts';
+import { getAllStudioFonts, registerCustomFont, type FontId } from '../data/fonts';
 import { STUDIO_ICONS } from '../data/icons';
-import { TEMPLATE_MAP } from '../data/templates';
+import { TEMPLATE_MAP, TEMPLATES } from '../data/templates';
 import { estimateAmsSwaps } from '../geometry/amsEstimate';
 import type { BatchLayoutResult } from '../geometry/vectorBuilder';
 import type { Clicker3mfPlateMode } from '../export/export3mf';
@@ -28,6 +30,7 @@ import {
   type TextStyle,
 } from '../store/useStudioStore';
 import { BaseShapePanel, IconsAndSvgPanel } from './BaseAndIconsPanel';
+import { FreeformCanvasPanel } from './FreeformCanvasPanel';
 import { ProfitCalculator } from './ProfitCalculator';
 import { TemplateGallery } from './TemplateGallery';
 import type { ExtrudedBatchMeshes } from '../geometry/extruder';
@@ -95,19 +98,46 @@ export function Sidebar({
   onNotify,
 }: SidebarProps) {
   const state = useStudioStore();
-  const { setField, applyHardwarePreset, setBatchCount, exportDesignJson, importDesignJson, resetDesign } =
-    state;
+  const {
+    setField,
+    applyHardwarePreset,
+    setBatchCount,
+    exportDesignJson,
+    importDesignJson,
+    resetDesign,
+    bumpCustomFontsVersion,
+  } = state;
 
   const tpl = TEMPLATE_MAP[state.templateId];
   const names = parseBatchNames(state.namesText);
   const maxFitOnPlate = layout?.maxFitOnPlate ?? 12;
   const qrInfo = layout?.items[0]?.model.qrInfo;
+  const nfcInfo = layout?.items[0]?.model.nfcPocket;
   const ams = estimateAmsSwaps(batchMeshes, state);
+  const allFonts = getAllStudioFonts();
 
   const jsonInputRef = useRef<HTMLInputElement | null>(null);
+  const fontInputRef = useRef<HTMLInputElement | null>(null);
+  const [fontSearch, setFontSearch] = useState('');
   const [activeColorTarget, setActiveColorTarget] = useState<'baseColor' | 'frontTextColor' | 'backTextColor'>(
     'baseColor',
   );
+
+  const handleUploadFont = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const buf = await file.arrayBuffer();
+      const meta = await registerCustomFont(file.name, buf);
+      bumpCustomFontsVersion();
+      setField('fontId', meta.id);
+      onNotify(`Loaded custom font: ${meta.name}`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not load font file');
+    } finally {
+      e.target.value = '';
+    }
+  };
 
   const handleSaveJson = () => {
     const json = exportDesignJson();
@@ -311,7 +341,7 @@ export function Sidebar({
         </SectionCard>
 
         {/* 2. 17 Templates + Contextual Mechanical Controls */}
-        <SectionCard num={2} title="Templates (17)" badge={tpl.shortLabel} defaultOpen={true}>
+        <SectionCard num={2} title={`Templates (${TEMPLATES.length})`} badge={tpl.shortLabel} defaultOpen={true}>
           <div className="space-y-3">
             <TemplateGallery />
 
@@ -495,9 +525,9 @@ export function Sidebar({
                       onChange={(e) => setField('spinnerNameFontId', e.target.value as FontId)}
                       className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800"
                     >
-                      {STUDIO_FONTS.map((f) => (
+                      {allFonts.map((f) => (
                         <option key={f.id} value={f.id}>
-                          {f.name} ({f.styleTag})
+                          {f.isCustom ? `★ ${f.name}` : f.name} ({f.styleTag})
                         </option>
                       ))}
                     </select>
@@ -751,6 +781,7 @@ export function Sidebar({
                 )}
               </div>
             )}
+            {state.templateId === 'freeform' && <FreeformCanvasPanel />}
           </div>
         </SectionCard>
 
@@ -821,36 +852,71 @@ export function Sidebar({
             )}
 
             <div>
-              <div className="mb-1.5 text-[11px] font-semibold text-slate-600">
-                Commercial-Free Print Fonts (9)
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-slate-600">
+                  Print Fonts ({allFonts.length})
+                </span>
+                <button
+                  id="btn-upload-font"
+                  type="button"
+                  onClick={() => fontInputRef.current?.click()}
+                  className="flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-800 transition-colors hover:border-[#00AE42] hover:bg-emerald-100"
+                  title="Upload your own .ttf or .otf font file (processed locally via opentype.js)"
+                >
+                  <Upload className="h-3 w-3" />
+                  <span>Upload .TTF/.OTF</span>
+                </button>
+                <input
+                  ref={fontInputRef}
+                  type="file"
+                  accept=".ttf,.otf,font/ttf,font/otf"
+                  onChange={handleUploadFont}
+                  className="hidden"
+                />
               </div>
-              <div className="grid grid-cols-3 gap-1.5">
-                {STUDIO_FONTS.map((f) => {
-                  const active = state.fontId === f.id;
-                  return (
-                    <button
-                      key={f.id}
-                      id={`font-${f.id}`}
-                      type="button"
-                      onClick={() => setField('fontId', f.id)}
-                      className={`rounded-lg border px-2 py-1.5 text-center transition-all ${
-                        active
-                          ? 'border-[#00AE42] bg-emerald-50 text-emerald-950'
-                          : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
-                      }`}
-                    >
-                      <div
-                        className="truncate text-sm leading-snug"
-                        style={{ fontFamily: `"${f.family}", sans-serif` }}
+              <input
+                id="input-font-search"
+                type="text"
+                value={fontSearch}
+                onChange={(e) => setFontSearch(e.target.value)}
+                placeholder="Search fonts (bubble, varsity, script, stencil...)"
+                className="mb-1.5 w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] text-slate-800 outline-none focus:border-[#00AE42] focus:bg-white"
+              />
+              <div className="studio-scroll grid max-h-48 grid-cols-3 gap-1.5 overflow-y-auto pr-0.5">
+                {allFonts
+                  .filter((f) => {
+                    const q = fontSearch.trim().toLowerCase();
+                    if (!q) return true;
+                    return (
+                      f.name.toLowerCase().includes(q) || f.styleTag.toLowerCase().includes(q)
+                    );
+                  })
+                  .map((f) => {
+                    const active = state.fontId === f.id;
+                    return (
+                      <button
+                        key={f.id}
+                        id={`font-${f.id}`}
+                        type="button"
+                        onClick={() => setField('fontId', f.id)}
+                        className={`rounded-lg border px-1.5 py-1.5 text-center transition-all ${
+                          active
+                            ? 'border-[#00AE42] bg-emerald-50 text-emerald-950'
+                            : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
+                        }`}
                       >
-                        {f.sample}
-                      </div>
-                      <div className="truncate text-[9px] font-semibold text-slate-500">
-                        {f.name}
-                      </div>
-                    </button>
-                  );
-                })}
+                        <div
+                          className="truncate text-sm leading-snug"
+                          style={{ fontFamily: `"${f.family}", sans-serif` }}
+                        >
+                          {f.sample}
+                        </div>
+                        <div className="truncate text-[9px] font-semibold text-slate-500">
+                          {f.isCustom ? `★ ${f.name}` : f.name}
+                        </div>
+                      </button>
+                    );
+                  })}
               </div>
             </div>
           </div>
@@ -1374,15 +1440,17 @@ export function Sidebar({
           </div>
         </SectionCard>
 
-        {/* 11. Text on the Back (Flush Bed-Side Inlay) */}
+        {/* 11. Back of Keychain (Flush Bed-Side Text or QR Code) */}
         <SectionCard
           num={11}
-          title="Text on the Back (Bed-Side Inlay)"
+          title="Back Side (Text or QR Inlay)"
           badge={
             state.templateId === 'articulated'
               ? 'N/A'
               : state.backTextEnabled
-                ? 'On'
+                ? state.backMode === 'qr'
+                  ? 'QR On'
+                  : 'Text On'
                 : 'Off'
           }
           defaultOpen={false}
@@ -1392,7 +1460,7 @@ export function Sidebar({
               <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-100 px-3 py-2 text-xs text-slate-600">
                 <Lock className="h-3.5 w-3.5 shrink-0 text-slate-500" />
                 <span>
-                  Back text is unavailable on <strong>Articulated</strong> (individual moving
+                  Back inlay is unavailable on <strong>Articulated</strong> (individual moving
                   letters).
                 </span>
               </div>
@@ -1401,14 +1469,14 @@ export function Sidebar({
                 <label className="flex cursor-pointer items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
                   <div>
                     <div className="text-xs font-semibold text-slate-800">
-                      Enable Flush Bed-Side Back Text
+                      Enable Flush Bed-Side Back Inlay
                     </div>
                     <div className="text-[10px] text-slate-500">
                       {state.templateId === 'clicker'
                         ? 'Prints flush into the solid bottom of the MX Clicker housing'
                         : state.templateId === 'spinner'
                           ? 'Prints flush on the back of the spinning coin'
-                          : 'Ideal for phone numbers, shop IG, or year'}
+                          : 'Add phone #, @shop handle, or a scannable QR code on the back'}
                     </div>
                   </div>
                   <input
@@ -1422,55 +1490,126 @@ export function Sidebar({
 
                 {state.backTextEnabled && (
                   <>
-                    <div>
-                      <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-                        Back Text (one line per keychain, or single shared line)
-                      </label>
-                      <textarea
-                        id="input-back-text"
-                        rows={2}
-                        value={state.backTextContent}
-                        onChange={(e) => setField('backTextContent', e.target.value)}
-                        placeholder="@MYCRAFTSHOP"
-                        className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-900 focus:border-[#00AE42] focus:bg-white focus:outline-none"
-                      />
+                    <div className="grid grid-cols-2 gap-1 rounded-lg border border-slate-200 bg-slate-100 p-1">
+                      <button
+                        id="back-mode-text"
+                        type="button"
+                        onClick={() => setField('backMode', 'text')}
+                        className={`rounded-md py-1 text-xs font-semibold transition-colors ${
+                          state.backMode === 'text'
+                            ? 'bg-white text-slate-900 shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Back Text
+                      </button>
+                      <button
+                        id="back-mode-qr"
+                        type="button"
+                        onClick={() => setField('backMode', 'qr')}
+                        className={`rounded-md py-1 text-xs font-semibold transition-colors ${
+                          state.backMode === 'qr'
+                            ? 'bg-[#00AE42] text-white shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Back QR Code
+                      </button>
                     </div>
 
-                    <div>
-                      <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-                        Back Font
-                      </label>
-                      <select
-                        value={state.backFontId}
-                        onChange={(e) => setField('backFontId', e.target.value as FontId)}
-                        className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800"
-                      >
-                        {STUDIO_FONTS.map((f) => (
-                          <option key={f.id} value={f.id}>
-                            {f.name} ({f.styleTag})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
+                    {state.backMode === 'qr' ? (
+                      <>
+                        <div>
+                          <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                            Back QR Link / Text
+                          </label>
+                          <input
+                            id="input-back-qr-url"
+                            type="text"
+                            value={state.backQrUrl}
+                            onChange={(e) => setField('backQrUrl', e.target.value)}
+                            placeholder="https://your-shop.com"
+                            className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 font-mono text-xs text-slate-900 focus:border-[#00AE42] focus:bg-white focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <div className="mb-1 flex justify-between text-xs">
+                            <span className="text-slate-600">Back QR Size</span>
+                            <span className="font-mono-nums font-semibold">
+                              {state.backQrSizeMm.toFixed(0)} mm
+                            </span>
+                          </div>
+                          <input
+                            id="slider-back-qr-size"
+                            type="range"
+                            min="10"
+                            max="30"
+                            step="1"
+                            value={state.backQrSizeMm}
+                            onChange={(e) => setField('backQrSizeMm', parseFloat(e.target.value))}
+                            className="studio-slider"
+                          />
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div>
+                          <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                            Back Text (one line per keychain, or single shared line)
+                          </label>
+                          <textarea
+                            id="input-back-text"
+                            rows={2}
+                            value={state.backTextContent}
+                            onChange={(e) => setField('backTextContent', e.target.value)}
+                            placeholder="@MYCRAFTSHOP"
+                            className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-900 focus:border-[#00AE42] focus:bg-white focus:outline-none"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                            Back Font
+                          </label>
+                          <select
+                            value={state.backFontId}
+                            onChange={(e) => setField('backFontId', e.target.value as FontId)}
+                            className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800"
+                          >
+                            {allFonts.map((f) => (
+                              <option key={f.id} value={f.id}>
+                                {f.isCustom ? `★ ${f.name}` : f.name} ({f.styleTag})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </>
+                    )}
 
                     <div className="grid grid-cols-2 gap-3">
-                      <div>
-                        <div className="mb-1 flex justify-between text-xs">
-                          <span className="text-slate-600">Size</span>
-                          <span className="font-mono-nums font-semibold">
-                            {state.backTextSize.toFixed(1)} mm
-                          </span>
+                      {state.backMode === 'text' ? (
+                        <div>
+                          <div className="mb-1 flex justify-between text-xs">
+                            <span className="text-slate-600">Size</span>
+                            <span className="font-mono-nums font-semibold">
+                              {state.backTextSize.toFixed(1)} mm
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min="3.5"
+                            max="14"
+                            step="0.5"
+                            value={state.backTextSize}
+                            onChange={(e) => setField('backTextSize', parseFloat(e.target.value))}
+                            className="studio-slider"
+                          />
                         </div>
-                        <input
-                          type="range"
-                          min="3.5"
-                          max="14"
-                          step="0.5"
-                          value={state.backTextSize}
-                          onChange={(e) => setField('backTextSize', parseFloat(e.target.value))}
-                          className="studio-slider"
-                        />
-                      </div>
+                      ) : (
+                        <div className="flex items-center text-[10px] text-slate-500">
+                          Auto-fits inside base
+                        </div>
+                      )}
                       <div>
                         <div className="mb-1 flex justify-between text-xs">
                           <span className="text-slate-600">Depth</span>
@@ -1547,6 +1686,122 @@ export function Sidebar({
                         <span>Mirror T–B</span>
                       </label>
                     </div>
+                  </>
+                )}
+              </>
+            )}
+          </div>
+        </SectionCard>
+
+        {/* 12. NFC Tag Cavity Pocket */}
+        <SectionCard
+          num={12}
+          title="NFC Tag Cavity Pocket"
+          badge={
+            state.templateId === 'clicker' ||
+            state.templateId === 'spinner' ||
+            state.templateId === 'articulated'
+              ? 'N/A'
+              : state.nfcPocketEnabled
+                ? `${state.nfcDiameterMm.toFixed(0)}mm`
+                : 'Off'
+          }
+          defaultOpen={false}
+        >
+          <div className="space-y-3">
+            {state.templateId === 'clicker' ||
+            state.templateId === 'spinner' ||
+            state.templateId === 'articulated' ? (
+              <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-100 px-3 py-2 text-xs text-slate-600">
+                <Lock className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                <span>
+                  Internal NFC pocket is available on flat-base templates (Business Card, QR Code,
+                  Pet Tag, Dog Tag, Names, Freeform, Can Opener, etc.).
+                </span>
+              </div>
+            ) : (
+              <>
+                <label className="flex cursor-pointer items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
+                  <div>
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+                      <Wifi className="h-3.5 w-3.5 text-[#00AE42]" />
+                      <span>Embed Internal NFC Tag Slot</span>
+                    </div>
+                    <div className="text-[10px] text-slate-500">
+                      Carves a sealed cylindrical cavity inside the base (pause print to drop in an
+                      NTAG215 sticker)
+                    </div>
+                  </div>
+                  <input
+                    id="toggle-nfc-pocket"
+                    type="checkbox"
+                    checked={state.nfcPocketEnabled}
+                    onChange={(e) => setField('nfcPocketEnabled', e.target.checked)}
+                    className="h-4 w-4 accent-[#00AE42]"
+                  />
+                </label>
+
+                {state.nfcPocketEnabled && (
+                  <>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div>
+                        <div className="mb-1 flex justify-between text-xs">
+                          <span className="text-slate-600">Tag Diam</span>
+                          <span className="font-mono-nums font-semibold">
+                            {state.nfcDiameterMm.toFixed(1)} mm
+                          </span>
+                        </div>
+                        <input
+                          id="slider-nfc-diam"
+                          type="range"
+                          min="15"
+                          max="32"
+                          step="0.2"
+                          value={state.nfcDiameterMm}
+                          onChange={(e) => setField('nfcDiameterMm', parseFloat(e.target.value))}
+                          className="studio-slider"
+                        />
+                      </div>
+                      <div>
+                        <div className="mb-1 flex justify-between text-xs">
+                          <span className="text-slate-600">Slot Depth</span>
+                          <span className="font-mono-nums font-semibold">
+                            {state.nfcDepthMm.toFixed(1)} mm
+                          </span>
+                        </div>
+                        <input
+                          id="slider-nfc-depth"
+                          type="range"
+                          min="0.6"
+                          max="1.4"
+                          step="0.1"
+                          value={state.nfcDepthMm}
+                          onChange={(e) => setField('nfcDepthMm', parseFloat(e.target.value))}
+                          className="studio-slider"
+                        />
+                      </div>
+                    </div>
+
+                    {nfcInfo && (
+                      <div
+                        id="nfc-pause-info"
+                        className={`rounded-lg border px-2.5 py-2 text-[11px] leading-snug ${
+                          nfcInfo.fitsBase
+                            ? 'border-emerald-300 bg-emerald-50/70 text-emerald-950'
+                            : 'border-amber-300 bg-amber-50 text-amber-900'
+                        }`}
+                      >
+                        <div className="font-mono-nums font-bold">
+                          Pause at Z = {nfcInfo.zTop.toFixed(2)} mm (Layer{' '}
+                          {Math.max(1, Math.round(nfcInfo.zTop / (state.layerHeight || 0.2)))})
+                        </div>
+                        <div className="mt-0.5 text-[10px]">
+                          {nfcInfo.fitsBase
+                            ? `Fits cleanly inside base (${nfcInfo.zBottom.toFixed(1)}–${nfcInfo.zTop.toFixed(1)} mm). In Bambu Studio, right-click layer ${Math.max(1, Math.round(nfcInfo.zTop / (state.layerHeight || 0.2)))} → Add Pause, drop in your NFC sticker, and resume.`
+                            : 'Base is narrower than this NFC tag — reduce Tag Diam or choose a wider template (e.g. Business Card, QR Code, Freeform).'}
+                        </div>
+                      </div>
+                    )}
                   </>
                 )}
               </>

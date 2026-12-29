@@ -22,6 +22,7 @@ export function App() {
   const [layout, setLayout] = useState<BatchLayoutResult | null>(null);
   const [batchMeshes, setBatchMeshes] = useState<ExtrudedBatchMeshes | null>(null);
   const [isBuilding, setIsBuilding] = useState(true);
+  const [renderMs, setRenderMs] = useState<number>(0);
   const [toast, setToast] = useState<string | null>(null);
   const [fontError, setFontError] = useState<string | null>(null);
 
@@ -63,13 +64,14 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [design.fontId, design.backFontId, design.spinnerNameFontId]);
+  }, [design.fontId, design.backFontId, design.spinnerNameFontId, design.customFontsVersion]);
 
   useEffect(() => {
     if (!frontFont || !backFont || !spinnerNameFont) return;
 
     setIsBuilding(true);
     const timer = window.setTimeout(() => {
+      const t0 = performance.now();
       try {
         const nextLayout = buildBatchModels(design, frontFont, backFont, spinnerNameFont, false);
         const nextMeshes = extrudeBatchItems(nextLayout.items, design, { forExport: false });
@@ -78,6 +80,7 @@ export function App() {
         prevMeshesRef.current = nextMeshes;
         setLayout(nextLayout);
         setBatchMeshes(nextMeshes);
+        setRenderMs(Math.max(1, Math.round(performance.now() - t0)));
 
         if (old) {
           requestAnimationFrame(() => disposeExtrudedBatch(old));
@@ -136,7 +139,10 @@ export function App() {
     design.keyringHoleMm,
     design.keyringWallMm,
     design.backTextEnabled,
+    design.backMode,
     design.backTextContent,
+    design.backQrUrl,
+    design.backQrSizeMm,
     design.backFontId,
     design.backTextSize,
     design.backTextDepth,
@@ -144,6 +150,14 @@ export function App() {
     design.backOffsetY,
     design.backMirrorX,
     design.backMirrorY,
+    design.nfcPocketEnabled,
+    design.nfcDiameterMm,
+    design.nfcDepthMm,
+    design.nfcFloorMm,
+    design.freeformBaseShape,
+    design.freeformWidthMm,
+    design.freeformHeightMm,
+    design.freeformItems,
     notify,
   ]);
 
@@ -225,7 +239,7 @@ export function App() {
               </div>
             </div>
           ) : (
-            <Viewport3D batchMeshes={batchMeshes} layout={layout} isBuilding={isBuilding} />
+            <Viewport3D batchMeshes={batchMeshes} layout={layout} isBuilding={isBuilding} renderMs={renderMs} />
           )}
         </main>
       </div>

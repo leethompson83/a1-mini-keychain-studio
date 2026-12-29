@@ -14,6 +14,24 @@ export type ClickerMode = 'row' | 'picture';
 export type SpinnerStyle = 'initial_name' | 'name';
 export type SpinnerColorMode = 'eco_1swap' | 'fast_3swap' | 'full_contrast';
 export type QrBadgeShape = 'circle' | 'square';
+export type BackContentMode = 'text' | 'qr';
+export type FreeformBaseShape = 'rounded_rect' | 'circle' | 'pill' | 'heart' | 'hexagon';
+export type FreeformItemKind = 'text' | 'icon' | 'qr' | 'svg';
+
+export interface FreeformItem {
+  id: string;
+  kind: FreeformItemKind;
+  text?: string;
+  iconId?: IconId;
+  qrUrl?: string;
+  /** Center position in mm relative to keychain center (0, 0) */
+  x: number;
+  y: number;
+  /** Height / nominal size in mm */
+  sizeMm: number;
+  /** Counter-clockwise rotation in degrees */
+  rotateDeg: number;
+}
 
 export interface CustomSvgAsset {
   name: string;
@@ -141,9 +159,12 @@ export interface StudioDesignState {
   keyringHoleMm: number;
   keyringWallMm: number;
 
-  // 11. Text on the Back (Flush Bed-Side Inlay)
+  // 11. Text / QR on the Back (Flush Bed-Side Inlay)
   backTextEnabled: boolean;
+  backMode: BackContentMode;
   backTextContent: string;
+  backQrUrl: string;
+  backQrSizeMm: number;
   backFontId: FontId;
   backTextSize: number;
   backTextDepth: number;
@@ -151,11 +172,34 @@ export interface StudioDesignState {
   backOffsetY: number;
   backMirrorX: boolean;
   backMirrorY: boolean;
+
+  // 12. NFC Tag Cavity Pocket (Embedded Drop-In Slot)
+  nfcPocketEnabled: boolean;
+  nfcDiameterMm: number;
+  nfcDepthMm: number;
+  nfcFloorMm: number;
+
+  // 13. Freeform Custom Canvas
+  freeformBaseShape: FreeformBaseShape;
+  freeformWidthMm: number;
+  freeformHeightMm: number;
+  freeformItems: FreeformItem[];
 }
 
 export interface StudioStore extends StudioDesignState {
   cameraPreset: { id: CameraPresetId; seq: number };
+  viewportMode: 'preview' | 'plate';
+  explodeColors: boolean;
+  studioLightBg: boolean;
+  customFontsVersion: number;
   setField: <K extends keyof StudioDesignState>(key: K, value: StudioDesignState[K]) => void;
+  setViewportMode: (mode: 'preview' | 'plate') => void;
+  setExplodeColors: (enabled: boolean) => void;
+  setStudioLightBg: (enabled: boolean) => void;
+  bumpCustomFontsVersion: () => void;
+  addFreeformItem: (item: Omit<FreeformItem, 'id'>) => string;
+  updateFreeformItem: (id: string, patch: Partial<Omit<FreeformItem, 'id'>>) => void;
+  removeFreeformItem: (id: string) => void;
   setTemplate: (templateId: TemplateId) => void;
   setPricingField: <K extends keyof CraftFairPricing>(key: K, value: number) => void;
   setCameraPreset: (id: CameraPresetId) => void;
@@ -228,7 +272,10 @@ export const DEFAULT_DESIGN_STATE: StudioDesignState = {
   keyringWallMm: 2.6,
 
   backTextEnabled: false,
+  backMode: 'text',
   backTextContent: '',
+  backQrUrl: 'https://example.com',
+  backQrSizeMm: 16,
   backFontId: 'inter',
   backTextSize: 6.5,
   backTextDepth: 0.6,
@@ -236,6 +283,19 @@ export const DEFAULT_DESIGN_STATE: StudioDesignState = {
   backOffsetY: 0,
   backMirrorX: false,
   backMirrorY: false,
+
+  nfcPocketEnabled: false,
+  nfcDiameterMm: 25.4,
+  nfcDepthMm: 1.0,
+  nfcFloorMm: 0.8,
+
+  freeformBaseShape: 'rounded_rect',
+  freeformWidthMm: 58,
+  freeformHeightMm: 32,
+  freeformItems: [
+    { id: 'ff-1', kind: 'icon', iconId: 'star', x: -16, y: 0, sizeMm: 13, rotateDeg: 0 },
+    { id: 'ff-2', kind: 'text', text: 'STUDIO', x: 6, y: 0, sizeMm: 11, rotateDeg: 0 },
+  ],
 };
 
 export function parseBatchNames(raw: string): string[] {
@@ -304,7 +364,10 @@ function extractDesignState(s: StudioStore): StudioDesignState {
     keyringHoleMm: s.keyringHoleMm,
     keyringWallMm: s.keyringWallMm,
     backTextEnabled: s.backTextEnabled,
+    backMode: s.backMode,
     backTextContent: s.backTextContent,
+    backQrUrl: s.backQrUrl,
+    backQrSizeMm: s.backQrSizeMm,
     backFontId: s.backFontId,
     backTextSize: s.backTextSize,
     backTextDepth: s.backTextDepth,
@@ -312,6 +375,14 @@ function extractDesignState(s: StudioStore): StudioDesignState {
     backOffsetY: s.backOffsetY,
     backMirrorX: s.backMirrorX,
     backMirrorY: s.backMirrorY,
+    nfcPocketEnabled: s.nfcPocketEnabled,
+    nfcDiameterMm: s.nfcDiameterMm,
+    nfcDepthMm: s.nfcDepthMm,
+    nfcFloorMm: s.nfcFloorMm,
+    freeformBaseShape: s.freeformBaseShape,
+    freeformWidthMm: s.freeformWidthMm,
+    freeformHeightMm: s.freeformHeightMm,
+    freeformItems: s.freeformItems.map((it) => ({ ...it })),
   };
 }
 
@@ -320,8 +391,53 @@ export const useStudioStore = create<StudioStore>()(
     (set, get) => ({
       ...DEFAULT_DESIGN_STATE,
       cameraPreset: { id: 'front3d', seq: 0 },
+      viewportMode: 'preview',
+      explodeColors: false,
+      studioLightBg: true,
+      customFontsVersion: 0,
 
-      setField: (key, value) => set({ [key]: value } as Partial<StudioStore>),
+      setField: (key, value) =>
+        set((state) => {
+          const next: Partial<StudioStore> = { [key]: value } as Partial<StudioStore>;
+          if (key === 'clickerPrintFlat') {
+            next.viewportMode = value ? 'plate' : 'preview';
+          }
+          if (key === 'nfcPocketEnabled' && value === true && state.baseThickness < 2.8) {
+            next.baseThickness = 3.2;
+          }
+          return next;
+        }),
+
+      setViewportMode: (mode) =>
+        set({
+          viewportMode: mode,
+          clickerPrintFlat: mode === 'plate',
+        }),
+
+      setExplodeColors: (enabled) => set({ explodeColors: enabled }),
+
+      setStudioLightBg: (enabled) => set({ studioLightBg: enabled }),
+
+      bumpCustomFontsVersion: () =>
+        set((state) => ({ customFontsVersion: state.customFontsVersion + 1 })),
+
+      addFreeformItem: (item) => {
+        const id = `ff-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+        set((state) => ({
+          freeformItems: [...state.freeformItems, { ...item, id }],
+        }));
+        return id;
+      },
+
+      updateFreeformItem: (id, patch) =>
+        set((state) => ({
+          freeformItems: state.freeformItems.map((it) => (it.id === id ? { ...it, ...patch } : it)),
+        })),
+
+      removeFreeformItem: (id) =>
+        set((state) => ({
+          freeformItems: state.freeformItems.filter((it) => it.id !== id),
+        })),
 
       setTemplate: (templateId) => {
         const meta = TEMPLATE_MAP[templateId];

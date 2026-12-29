@@ -8,6 +8,7 @@ import {
 } from '../data/templates';
 import type { StudioDesignState } from '../store/useStudioStore';
 import {
+  buildQrMatrixPaths,
   customSvgToPaths,
   diffPaths,
   ensureSingleConnectedSolid,
@@ -169,7 +170,7 @@ function pickNonParallelAngle(reg: PolygonRegion): number {
   collect(reg.outer);
   for (const h of reg.holes) collect(h);
 
-  const candidates = [0.13719, 0.29147, 0.48391, 0.67123, 0.89127, 1.11379, 1.37913];
+  const candidates = [0.41731, 0.56913, 0.71389, 0.96147, 1.18731, 1.33417, 0.21943];
   let bestAngle = candidates[0];
   let bestMinDist = -1;
 
@@ -639,7 +640,28 @@ function buildMechanicalBackTextPaths(
   centerX: number,
   centerY: number,
 ): ReturnType<typeof toPaths> {
-  if (!design.backTextEnabled || !backText.trim()) return [];
+  if (!design.backTextEnabled) return [];
+  const insetZone = inflatePathsRound(safeZonePaths, -1.0, 0.025);
+  const targetZone = insetZone.length > 0 ? insetZone : safeZonePaths;
+  const zb = getPathsBounds(targetZone);
+
+  if (design.backMode === 'qr') {
+    const maxQr = Math.max(8, Math.min(zb.width, zb.height) - 1.4);
+    const qrSize = Math.min(Math.max(10, design.backQrSizeMm || 16), maxQr);
+    const rawQr = buildQrMatrixPaths(design.backQrUrl || design.qrUrl, qrSize);
+    if (rawQr.length === 0) return [];
+    const sx = design.backMirrorX ? 1 : -1;
+    const sy = design.backMirrorY ? -1 : 1;
+    let transformed = scalePaths(rawQr, sx, sy);
+    transformed = translatePaths(
+      transformed,
+      centerX + design.backOffsetX,
+      centerY + design.backOffsetY,
+    );
+    return intersectPaths(transformed, targetZone);
+  }
+
+  if (!backText.trim()) return [];
   const rawBack = textToPaths(backFont, backText.trim(), design.backTextSize);
   if (rawBack.length === 0) return [];
   const sx = design.backMirrorX ? 1 : -1;
@@ -651,8 +673,7 @@ function buildMechanicalBackTextPaths(
     centerX - tb.cx + design.backOffsetX,
     centerY - tb.cy + design.backOffsetY,
   );
-  const insetZone = inflatePathsRound(safeZonePaths, -1.0, 0.025);
-  return intersectPaths(transformed, insetZone.length > 0 ? insetZone : safeZonePaths);
+  return intersectPaths(transformed, targetZone);
 }
 
 export function buildClickerMechanical(
@@ -671,7 +692,8 @@ export function buildClickerMechanical(
   const PITCH = 19.05;
   const socketMm = Math.max(13.5, Math.min(14.6, design.mxSocketSizeMm));
   const stemSlotMm = Math.max(1.1, Math.min(1.6, design.mxStemSlotMm));
-  const hasBackInput = design.backTextEnabled && backText.trim().length > 0;
+  const hasBackInput =
+    design.backTextEnabled && (design.backMode === 'qr' || backText.trim().length > 0);
   const backD = hasBackInput ? Math.min(Math.max(0.4, design.backTextDepth), 1.0) : 0;
   const FLOOR_H = Math.max(1.4, backD + 0.8);
   const PIN_PIT_TOP_Z = FLOOR_H + 3.4; // 3.4 mm deep pin/center-peg relief pit

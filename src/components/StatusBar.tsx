@@ -1,5 +1,5 @@
 import { CheckCircle2, AlertTriangle, Cpu, Repeat } from 'lucide-react';
-import { FONT_MAP } from '../data/fonts';
+import { getFontMeta } from '../data/fonts';
 import { TEMPLATE_MAP } from '../data/templates';
 import { estimateAmsSwaps } from '../geometry/amsEstimate';
 import type { ExtrudedBatchMeshes } from '../geometry/extruder';
@@ -16,7 +16,7 @@ interface StatusBarProps {
 export function StatusBar({ layout, batchMeshes, lastToast }: StatusBarProps) {
   const state = useStudioStore();
   const tpl = TEMPLATE_MAP[state.templateId];
-  const font = FONT_MAP[state.fontId];
+  const font = getFontMeta(state.fontId);
 
   const count = layout?.items.length ?? 0;
   const totalGrams = batchMeshes

@@ -22,7 +22,9 @@ export type TemplateId =
   | 'backpack'
   | 'spinner'
   | 'kimono'
-  | 'clicker';
+  | 'clicker'
+  | 'can_opener'
+  | 'freeform';
 
 export interface BaseShapeMeta {
   id: BaseShapeId;
@@ -279,6 +281,28 @@ export const TEMPLATES: TemplateMeta[] = [
     defaultKeyringSide: 'left',
     safeWidthMm: 26,
     safeHeightMm: 8.5,
+  },
+  {
+    id: 'can_opener',
+    name: 'Can Opener',
+    shortLabel: 'Can Opener',
+    category: 'Maker & Promo',
+    usesGenericBase: false,
+    sizingMode: 'fixed',
+    defaultKeyringSide: 'left',
+    safeWidthMm: 34,
+    safeHeightMm: 14,
+  },
+  {
+    id: 'freeform',
+    name: 'Freeform Canvas',
+    shortLabel: 'Freeform',
+    category: 'Maker & Promo',
+    usesGenericBase: false,
+    sizingMode: 'fixed',
+    defaultKeyringSide: 'left',
+    safeWidthMm: 52,
+    safeHeightMm: 28,
   },
 ];
 

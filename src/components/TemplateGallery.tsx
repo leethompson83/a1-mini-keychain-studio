@@ -122,6 +122,20 @@ function TemplateGlyph({ id, active }: { id: TemplateId; active: boolean }) {
           <rect x="26.5" y="12" width="6.5" height="8" rx="1.2" fill="#ffffff" stroke={stroke} strokeWidth="1.2" />
         </>
       )}
+      {id === 'can_opener' && (
+        <>
+          <rect x="4" y="7" width="32" height="18" rx="8" fill={fill} stroke={stroke} strokeWidth="1.7" />
+          <rect x="24" y="11" width="8.5" height="10" rx="2.5" fill="#ffffff" stroke={stroke} strokeWidth="1.4" />
+          <line x1="9" y1="16" x2="20" y2="16" stroke={stroke} strokeWidth="2" strokeLinecap="round" />
+        </>
+      )}
+      {id === 'freeform' && (
+        <>
+          <rect x="5" y="6" width="30" height="20" rx="4" fill={fill} stroke={stroke} strokeWidth="1.6" strokeDasharray="3 1.5" />
+          <circle cx="14" cy="15" r="3.5" fill={stroke} />
+          <path d="M22 12 H30 M22 17 H28 M26 9 V21" stroke={stroke} strokeWidth="1.5" strokeLinecap="round" />
+        </>
+      )}
     </svg>
   );
 }

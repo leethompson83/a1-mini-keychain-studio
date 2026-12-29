@@ -91,22 +91,46 @@ export function extrudeKeychainModel(
       ? 0.14
       : 0;
 
+  const hasNfcCavity =
+    !!model.nfcPocket &&
+    !!model.baseMinusNfcRegions &&
+    model.baseMinusNfcRegions.length > 0 &&
+    model.nfcPocket.zTop - model.nfcPocket.zBottom >= 0.35;
+
   // Note: stacked base slabs intentionally overlap by 0.02 mm in Z so zero outer perimeter edges coincide!
+  const emitSolidOrCavitySpan = (z0: number, z1: number, topBevel: number) => {
+    if (z1 - z0 <= 0.03) return;
+    if (!hasNfcCavity || !model.nfcPocket || !model.baseMinusNfcRegions) {
+      baseParts.push(extrudeRegions(model.baseRegions, z0, z1 - z0, topBevel));
+      return;
+    }
+    const nz0 = Math.max(z0 + 0.08, model.nfcPocket.zBottom);
+    const nz1 = Math.min(z1 - 0.08, model.nfcPocket.zTop);
+    if (nz1 - nz0 < 0.3) {
+      baseParts.push(extrudeRegions(model.baseRegions, z0, z1 - z0, topBevel));
+      return;
+    }
+    // Lower solid floor below NFC tag
+    baseParts.push(extrudeRegions(model.baseRegions, z0, nz0 - z0 + 0.02, 0));
+    // Mid hollow cavity ring around NFC tag (overlaps slightly into floor & roof -> 0 shared Z-plane edges!)
+    baseParts.push(extrudeRegions(model.baseMinusNfcRegions, nz0, nz1 - nz0, 0));
+    // Upper solid roof sealing NFC tag inside
+    baseParts.push(extrudeRegions(model.baseRegions, nz1 - 0.02, z1 - nz1 + 0.02, topBevel));
+  };
+
   if (design.textStyle === 'raised') {
     if (hasBack && backD > 0) {
       baseParts.push(extrudeRegions(model.baseMinusBackRegions, 0, backD, 0));
-      baseParts.push(extrudeRegions(model.baseRegions, backD - 0.02, H - backD + 0.02, baseBevel));
+      emitSolidOrCavitySpan(backD - 0.02, H, baseBevel);
     } else {
-      baseParts.push(extrudeRegions(model.baseRegions, 0, H, baseBevel));
+      emitSolidOrCavitySpan(0, H, baseBevel);
     }
   } else {
     const topRecessStart = Math.max(backD + 0.25, H - D);
     if (hasBack && backD > 0) {
       baseParts.push(extrudeRegions(model.baseMinusBackRegions, 0, backD, 0));
       if (topRecessStart > backD + 0.06) {
-        baseParts.push(
-          extrudeRegions(model.baseRegions, backD - 0.02, topRecessStart - backD + 0.04, 0),
-        );
+        emitSolidOrCavitySpan(backD - 0.02, topRecessStart + 0.02, 0);
       }
       baseParts.push(
         extrudeRegions(
@@ -117,7 +141,7 @@ export function extrudeKeychainModel(
         ),
       );
     } else {
-      baseParts.push(extrudeRegions(model.baseRegions, 0, topRecessStart + 0.02, 0));
+      emitSolidOrCavitySpan(0, topRecessStart + 0.02, 0);
       baseParts.push(
         extrudeRegions(
           model.baseMinusFrontRegions,
